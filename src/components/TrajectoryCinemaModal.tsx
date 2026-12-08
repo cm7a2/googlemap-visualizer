@@ -23,6 +23,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type TouchEvent as ReactTouchEvent,
 } from 'react';
 import type { HomeBaseInfo } from '../utils/analytics';
@@ -40,6 +41,7 @@ import {
   formatCinemaDistanceKm,
   type FixedCalloutOffset,
 } from '../utils/cinemaCanvasRenderer';
+import { formatDurationMin, formatStayWindowJP } from '../utils/format';
 import {
   buildVisitedMunicipalitiesGeoJson,
   getAllJapanMunicipalitiesGeoJson,
@@ -47,6 +49,7 @@ import {
 import {
   sampleCinemaFrame,
   type AnimatedOutingTrack,
+  type TrackStop,
 } from '../utils/routeAnimation';
 import {
   VIDEO_ASPECT_PRESETS,
@@ -220,7 +223,11 @@ export function TrajectoryCinemaModal({
   const swipeStartRef = useRef<{ x: number; y: number; dx: number; locked: 'h' | 'v' | null } | null>(
     null
   );
+  const recentSwipeAtRef = useRef(0);
   const [swipeDx, setSwipeDx] = useState(0);
+  const [selectedPin, setSelectedPin] = useState<{ stop: TrackStop; x: number; y: number } | null>(
+    null
+  );
 
   // Direct DOM refs for zero-React-rerender 60fps HUD telemetry during active playback
   const hudDateElRef = useRef<HTMLSpanElement>(null);
@@ -877,9 +884,14 @@ export function TrajectoryCinemaModal({
     setSwipeDx(0);
 
     if (!start || start.locked !== 'h' || !outingNav) return;
+    if (Math.abs(start.dx) >= 18) {
+      recentSwipeAtRef.current = performance.now();
+    }
     if (start.dx <= -52 && outingNav.nextTitle) {
+      setSelectedPin(null);
       outingNav.onNext();
     } else if (start.dx >= 52 && outingNav.prevTitle) {
+      setSelectedPin(null);
       outingNav.onPrev();
     }
   };
@@ -887,6 +899,54 @@ export function TrajectoryCinemaModal({
   const handleTouchCancel = () => {
     swipeStartRef.current = null;
     setSwipeDx(0);
+  };
+
+  const handleStageClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (isExporting || exportedVideo) return;
+    if (performance.now() - recentSwipeAtRef.current < 280) return;
+
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'button, input, select, a, .cinema-playback-dock, .cinema-top-actions, .cinema-telemetry-hud, .cinema-pin-popup, .maplibregl-ctrl'
+      )
+    ) {
+      return;
+    }
+
+    const map = mapRef.current;
+    if (!map) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const tapX = e.clientX - rect.left;
+    const tapY = e.clientY - rect.top;
+
+    const frame = sampleCinemaFrame(track, timelineToRouteProgress(progressRef.current));
+    const stateByCode = new Map(frame.stopStates.map((s) => [s.code, s]));
+
+    let bestStop: TrackStop | null = null;
+    let bestPt: { x: number; y: number } | null = null;
+    let bestDist = 30; // generous 30px touch tap radius
+
+    for (const stop of track.stops) {
+      const st = stateByCode.get(stop.code);
+      const isVisible = stop.isOvernight || (st ? st.visibilityAlpha > 0.08 : false);
+      if (!isVisible) continue;
+
+      const pt = map.project([stop.center.lng, stop.center.lat]);
+      const d = Math.hypot(pt.x - tapX, pt.y - tapY);
+      if (d < bestDist) {
+        bestDist = d;
+        bestStop = stop;
+        bestPt = pt;
+      }
+    }
+
+    if (bestStop && bestPt) {
+      setSelectedPin({ stop: bestStop, x: bestPt.x, y: bestPt.y });
+    } else {
+      setSelectedPin(null);
+    }
   };
 
   const { dateLine, timeLine } = formatCinemaDateParts(hudTimeMs);
@@ -914,6 +974,7 @@ export function TrajectoryCinemaModal({
       {/* Fullscreen MapLibre GL Canvas + Synchronized 60fps Glowing Light-Beam Overlay */}
       <div
         className="cinema-stage"
+        onClick={handleStageClick}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
@@ -921,6 +982,69 @@ export function TrajectoryCinemaModal({
       >
         <div ref={mapContainerRef} id="cinema-map-canvas" className="cinema-map-layer" />
         <canvas ref={overlayCanvasRef} id="cinema-glow-canvas" className="cinema-overlay-canvas" />
+
+        {/* Pin Detail Popup (tap any visible pin for 地名 + 滞在日時) */}
+        {selectedPin && !isExporting && !exportedVideo && (() => {
+          const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
+          const vh = typeof window !== 'undefined' ? window.innerHeight : 780;
+          const popupW = Math.min(290, vw - 24);
+          const left = Math.max(12, Math.min(vw - popupW - 12, selectedPin.x - popupW / 2));
+          const preferAbove = selectedPin.y > 240;
+          const top = preferAbove
+            ? Math.max(16, selectedPin.y - 148)
+            : Math.min(vh - 210, selectedPin.y + 20);
+          const stays = selectedPin.stop.stays;
+          const preferredStays = selectedPin.stop.isOvernight
+            ? stays.filter((s) => s.isOvernight)
+            : stays;
+          const displayStays = (preferredStays.length > 0 ? preferredStays : stays).slice(0, 5);
+
+          return (
+            <div
+              id="cinema-pin-popup"
+              className="cinema-pin-popup"
+              role="dialog"
+              aria-label={`${selectedPin.stop.fullLabel} の滞在日時`}
+              style={{ left, top }}
+            >
+              <div className="cinema-pin-popup-head">
+                <div className="cinema-pin-popup-title">
+                  <span>{selectedPin.stop.fullLabel}</span>
+                  <span
+                    className={`cinema-pin-popup-badge ${selectedPin.stop.isOvernight ? 'overnight' : 'day'}`}
+                  >
+                    {selectedPin.stop.isOvernight ? '宿泊' : '滞在'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="cinema-toast-close"
+                  aria-label="ポップアップを閉じる"
+                  onClick={() => setSelectedPin(null)}
+                >
+                  <X size={15} aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="cinema-pin-popup-stays">
+                {displayStays.map((s, idx) => (
+                  <div key={`${s.startMs}-${idx}`} className="cinema-pin-popup-stay-row tabular">
+                    <span>{formatStayWindowJP(s.startMs, s.endMs)}</span>
+                    <span className="cinema-pin-popup-stay-dur">
+                      滞在 {formatDurationMin(s.durationMin)}
+                      {s.isOvernight ? '（宿泊）' : ''}
+                    </span>
+                  </div>
+                ))}
+                {stays.length > displayStays.length && (
+                  <div className="cinema-pin-popup-stay-dur" style={{ paddingLeft: 4 }}>
+                    ほか {stays.length - displayStays.length}件の滞在
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Left / Right Outing Navigation Arrows (complements mobile left/right swipe & desktop Arrow keys) */}
         {outingNav && !isExporting && !exportedVideo && (
@@ -1008,7 +1132,7 @@ export function TrajectoryCinemaModal({
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: 10,
+                gap: 8,
                 marginTop: 6,
                 fontSize: '0.68rem',
                 color: '#cbd5e1',
@@ -1025,19 +1149,7 @@ export function TrajectoryCinemaModal({
                     display: 'inline-block',
                   }}
                 />
-                宿泊
-              </span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <span
-                  style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: '50%',
-                    background: '#2dd4bf',
-                    display: 'inline-block',
-                  }}
-                />
-                日帰り滞在
+                宿泊（ピンタップで日時表示）
               </span>
             </div>
           )}

@@ -192,6 +192,13 @@ export interface TripDaySchedule {
 export const OUTING_THRESHOLDS_KM = [10, 30, 50, 100] as const;
 export type OutingThresholdKm = (typeof OUTING_THRESHOLDS_KM)[number];
 
+export interface MunicipalityStayWindow {
+  startMs: number;
+  endMs: number;
+  durationMin: number;
+  isOvernight: boolean;
+}
+
 export interface TripMunicipalitySummary {
   code: string;
   prefecture: string;
@@ -203,6 +210,7 @@ export interface TripMunicipalitySummary {
   durationMin: number;
   visitCount: number;
   center: LatLng;
+  stays: MunicipalityStayWindow[];
 }
 
 export interface DetectedTrip {

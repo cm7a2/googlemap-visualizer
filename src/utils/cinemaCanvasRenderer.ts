@@ -544,7 +544,9 @@ export function drawGlowingTrajectory({
     }
   }
 
-  // 5. Municipality Stops (Orange pins for overnight stays, Teal/Sky for day visits) + Arrival Ripples
+  // 5. Municipality Stops:
+  // - Overnight stays (orange) are ALWAYS visible (even before reached, brightening with ripples on arrival)
+  // - Non-overnight stays (teal/sky) appear while zoomed in on arrival and fade smoothly out via visibilityAlpha
   const projectedStops = frame.stopStates.map((stop) => ({
     stop,
     pt: project([stop.center.lng, stop.center.lat]),
@@ -553,20 +555,36 @@ export function drawGlowingTrajectory({
   for (const { stop, pt } of projectedStops) {
     if (pt.x < -40 || pt.x > width + 40 || pt.y < -40 || pt.y > height + 40) continue;
 
-    if (!stop.reached) {
+    if (stop.isOvernight && !stop.reached) {
+      // Overnight orange pin is permanently visible from frame 0
       ctx.save();
+      const glowR = 13.5 * s;
+      const grad = ctx.createRadialGradient(pt.x, pt.y, 1 * s, pt.x, pt.y, glowR);
+      grad.addColorStop(0, '#fb923c');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = grad;
+      ctx.globalAlpha = isDark ? 0.52 : 0.32;
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, (stop.isOvernight ? 4.0 : 3.2) * s, 0, Math.PI * 2);
-      ctx.fillStyle = stop.isOvernight
-        ? 'rgba(249, 115, 22, 0.55)'
-        : isDark
-          ? 'rgba(148, 163, 184, 0.45)'
-          : 'rgba(15, 118, 110, 0.35)';
+      ctx.arc(pt.x, pt.y, glowR, 0, Math.PI * 2);
       ctx.fill();
+
+      ctx.globalAlpha = 0.92;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 5.4 * s, 0, Math.PI * 2);
+      ctx.fillStyle = '#f97316';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.9 * s;
+      ctx.fill();
+      ctx.stroke();
       ctx.restore();
       continue;
     }
 
+    if (!stop.reached || stop.visibilityAlpha <= 0.01) {
+      continue;
+    }
+
+    const pinAlpha = stop.isOvernight ? 1 : stop.visibilityAlpha;
     const pinPrimary = stop.isOvernight
       ? '#f97316' // Warm orange for overnight stays
       : stop.isDomestic
@@ -583,7 +601,7 @@ export function drawGlowingTrajectory({
       ctx.save();
       if (isDark) ctx.globalCompositeOperation = 'lighter';
       const easeOut = 1 - Math.pow(1 - stop.rippleProgress, 3);
-      const alpha = (1 - stop.rippleProgress) * 0.9;
+      const alpha = (1 - stop.rippleProgress) * 0.9 * pinAlpha;
 
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, (7 + easeOut * 34) * s, 0, Math.PI * 2);
@@ -598,7 +616,7 @@ export function drawGlowingTrajectory({
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, (5 + e2 * 24) * s, 0, Math.PI * 2);
         ctx.strokeStyle = stop.isOvernight ? '#fde68a' : '#bae6fd';
-        ctx.globalAlpha = (1 - p2) * 0.72;
+        ctx.globalAlpha = (1 - p2) * 0.72 * pinAlpha;
         ctx.lineWidth = 1.6 * s;
         ctx.stroke();
       }
@@ -612,13 +630,13 @@ export function drawGlowingTrajectory({
     grad.addColorStop(0, pinGlow);
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
-    ctx.globalAlpha = isDark ? 0.78 : 0.48;
+    ctx.globalAlpha = (isDark ? 0.78 : 0.48) * pinAlpha;
     ctx.beginPath();
     ctx.arc(pt.x, pt.y, glowR, 0, Math.PI * 2);
     ctx.fill();
 
     // Crisp pin core (overnight pins are slightly larger warm orange with crisp white ring)
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = pinAlpha;
     ctx.beginPath();
     ctx.arc(pt.x, pt.y, (stop.isOvernight ? 5.8 : 4.5) * s, 0, Math.PI * 2);
     ctx.fillStyle = stop.isOvernight ? '#f97316' : isDark ? '#ffffff' : pinPrimary;
@@ -630,8 +648,8 @@ export function drawGlowingTrajectory({
   }
 
   // 5b. Stable Leader-Line Callout Bubbles:
-  // If pre-solved overview relative offsets (`fixedCalloutOffsets`) are provided, each reached stop
-  // stays locked to its exact side/angle even while the camera zooms & pans (0 flipping!).
+  // - Overnight callouts remain permanently visible once reached
+  // - Non-overnight callouts appear on arrival while zoomed in and fade out smoothly after hold window
   const fontSize = Math.max(10, Math.round((width < 460 ? 10.5 : 11.5) * s));
   ctx.save();
   ctx.font = `600 ${fontSize}px "Noto Sans JP", "Plus Jakarta Sans", sans-serif`;
@@ -644,7 +662,7 @@ export function drawGlowingTrajectory({
     const defaultH = Math.round(21 * s);
     placements = [];
     for (const { stop, pt } of projectedStops) {
-      if (!stop.reached) continue;
+      if (!stop.reached || stop.visibilityAlpha <= 0.01) continue;
       if (pt.x < -12 || pt.x > width + 12 || pt.y < -12 || pt.y > height + 12) continue;
       const off = fixedCalloutOffsets.get(stop.code) ?? {
         dx: 16 * s,
@@ -672,11 +690,9 @@ export function drawGlowingTrajectory({
 
   const padX = 7 * s;
   for (const { stop, pt, box } of placements) {
-    if (!stop.reached) continue;
+    if (!stop.reached || stop.visibilityAlpha <= 0.01) continue;
 
-    // Gentle in-place fade-in upon arrival (0px movement!)
-    const fadeAlpha =
-      stop.rippleProgress >= 0 ? Math.min(1, 0.28 + stop.rippleProgress * 2.8) : 1;
+    const fadeAlpha = stop.visibilityAlpha;
 
     const accentColor = stop.isOvernight
       ? '#fb923c'

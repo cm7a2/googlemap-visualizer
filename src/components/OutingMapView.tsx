@@ -16,7 +16,7 @@ import {
   type DetectedTrip,
 } from '../types/timeline';
 import type { HomeBaseInfo, OutingAreaSummary } from '../utils/analytics';
-import { formatDateRangeJP, formatDurationMin } from '../utils/format';
+import { formatDateRangeJP, formatDurationMin, formatStayWindowJP } from '../utils/format';
 import {
   buildVisitedMunicipalitiesGeoJson,
   getAllJapanMunicipalitiesGeoJson,
@@ -201,27 +201,30 @@ export function OutingMapView({
         }))
     );
 
+    // Show ONLY overnight stay pins (orange) to prevent pin clutter; all visited municipalities remain highlighted as teal polygons!
     const bubbles: GeoJSON.FeatureCollection = {
       type: 'FeatureCollection',
-      features: outingAreas.map((m) => {
-        const weight = Math.min(1, Math.log10(Math.max(m.durationMin, 20) + 10) / maxLog);
-        return {
-          type: 'Feature',
-          properties: {
-            code: m.code,
-            fullLabel: m.fullLabel,
-            durationMin: Math.round(m.durationMin),
-            visitCount: m.visitCount,
-            outingCount: m.outingCount,
-            dateRange: formatDateRangeJP(m.firstDate, m.lastDate),
-            radius: (m.isOvernight ? 7.2 : 6) + weight * 9.5,
-            isSelected: m.code === selectedAreaCode,
-            isOvernight: m.isOvernight,
-            isIntl: !m.isDomestic,
-          },
-          geometry: { type: 'Point', coordinates: [m.center.lng, m.center.lat] },
-        };
-      }),
+      features: outingAreas
+        .filter((m) => m.isOvernight)
+        .map((m) => {
+          const weight = Math.min(1, Math.log10(Math.max(m.durationMin, 20) + 10) / maxLog);
+          return {
+            type: 'Feature',
+            properties: {
+              code: m.code,
+              fullLabel: m.fullLabel,
+              durationMin: Math.round(m.durationMin),
+              visitCount: m.visitCount,
+              outingCount: m.outingCount,
+              dateRange: formatDateRangeJP(m.firstDate, m.lastDate),
+              radius: 7.2 + weight * 8.5,
+              isSelected: m.code === selectedAreaCode,
+              isOvernight: true,
+              isIntl: !m.isDomestic,
+            },
+            geometry: { type: 'Point', coordinates: [m.center.lng, m.center.lat] },
+          };
+        }),
     };
 
     const routeFeatures: GeoJSON.Feature[] = [];
@@ -277,6 +280,11 @@ export function OutingMapView({
     };
   }, [outingAreas, trips, homeBase, selectedAreaCode]);
 
+  const outingAreasByCodeRef = useRef<Map<string, OutingAreaSummary>>(new Map());
+  useEffect(() => {
+    outingAreasByCodeRef.current = new Map(outingAreas.map((a) => [a.code, a]));
+  }, [outingAreas]);
+
   // Initialize MapLibre GL once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -302,19 +310,42 @@ export function OutingMapView({
         setStyleLoadedTick((n) => n + 1);
       });
 
+      const buildStaysPopupHtml = (code: string, fallbackRange: string) => {
+        const area = outingAreasByCodeRef.current.get(code);
+        if (!area || area.stays.length === 0) {
+          return fallbackRange
+            ? `<div class="ml-popup-date">${escapeHtml(fallbackRange)}</div>`
+            : '';
+        }
+        const preferred = area.stays.filter((s) => s.isOvernight);
+        const list = (preferred.length > 0 ? preferred : area.stays).slice(0, 4);
+        const rows = list
+          .map(
+            (s) =>
+              `<div class="ml-popup-date">${escapeHtml(formatStayWindowJP(s.startMs, s.endMs))}（${escapeHtml(formatDurationMin(s.durationMin))}）</div>`
+          )
+          .join('');
+        const more =
+          area.stays.length > list.length
+            ? `<div class="ml-popup-date" style="opacity:0.75;">ほか ${area.stays.length - list.length}件の滞在</div>`
+            : '';
+        return rows + more;
+      };
+
       map.on('click', 'muni-bubbles-core', (e) => {
         const feat = e.features?.[0];
         if (!feat || !feat.properties) return;
         const p = feat.properties as Record<string, unknown>;
         const geom = feat.geometry as GeoJSON.Point;
         const coords = geom.coordinates as [number, number];
+        const code = String(p.code ?? '');
 
-        if (onSelectAreaCode && p.code) {
-          onSelectAreaCode(String(p.code));
+        if (onSelectAreaCode && code) {
+          onSelectAreaCode(code);
         }
 
         const overnightBadge = p.isOvernight
-          ? `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:rgba(249,115,22,0.16);color:#ea580c;font-size:0.7rem;font-weight:700;vertical-align:middle;">宿泊あり</span>`
+          ? `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:rgba(249,115,22,0.16);color:#ea580c;font-size:0.7rem;font-weight:700;vertical-align:middle;">宿泊</span>`
           : '';
 
         popupRef.current?.remove();
@@ -324,10 +355,10 @@ export function OutingMapView({
             `<div class="ml-popup">
               <div class="ml-popup-title">${escapeHtml(String(p.fullLabel ?? ''))}${overnightBadge}</div>
               <div class="ml-popup-metrics">
-                滞在 <strong>${escapeHtml(formatDurationMin(Number(p.durationMin ?? 0)))}</strong>
-                · おでかけ ${Number(p.outingCount ?? 1)}回（滞在 ${Number(p.visitCount ?? 0)}回）
+                滞在合計 <strong>${escapeHtml(formatDurationMin(Number(p.durationMin ?? 0)))}</strong>
+                · おでかけ ${Number(p.outingCount ?? 1)}回
               </div>
-              <div class="ml-popup-date">${escapeHtml(String(p.dateRange ?? ''))}</div>
+              ${buildStaysPopupHtml(code, String(p.dateRange ?? ''))}
             </div>`
           )
           .addTo(map);
@@ -343,6 +374,7 @@ export function OutingMapView({
         const feat = e.features?.[0];
         if (!feat || !feat.properties) return;
         const p = feat.properties as Record<string, unknown>;
+        const code = String(p.code ?? '');
         popupRef.current?.remove();
         popupRef.current = new maplibregl.Popup({ offset: 12, closeButton: true })
           .setLngLat(e.lngLat)
@@ -353,6 +385,7 @@ export function OutingMapView({
                 滞在 <strong>${escapeHtml(formatDurationMin(Number(p.durationMin ?? 0)))}</strong>
                 · ${Number(p.visitCount ?? 0)}回訪問
               </div>
+              ${buildStaysPopupHtml(code, '')}
             </div>`
           )
           .addTo(map);
@@ -824,21 +857,20 @@ export function OutingMapView({
                 display: 'inline-block',
               }}
             />
-            宿泊あり
+            宿泊場所（タップで日時表示）
           </span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
             <span
               style={{
-                width: 9,
-                height: 9,
-                borderRadius: '50%',
-                background: '#14b8a6',
-                border: '1.5px solid #ffffff',
-                boxShadow: '0 0 0 1px rgba(20, 184, 166, 0.45)',
+                width: 10,
+                height: 10,
+                borderRadius: 3,
+                background: 'rgba(20, 184, 166, 0.55)',
+                border: '1px solid #14b8a6',
                 display: 'inline-block',
               }}
             />
-            日帰り滞在
+            滞在した市区町村
           </span>
           <span>カード選択で光る軌跡を全画面再生</span>
         </span>

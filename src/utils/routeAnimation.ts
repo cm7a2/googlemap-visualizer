@@ -3,6 +3,7 @@ import {
   type ActivityRecord,
   type DetectedTrip,
   type LatLng,
+  type MunicipalityStayWindow,
   type PathPoint,
   type TransportMode,
   type TripMunicipalitySummary,
@@ -36,6 +37,7 @@ export interface TrackStop {
   center: LatLng;
   isDomestic: boolean;
   isOvernight: boolean;
+  stays: MunicipalityStayWindow[];
   reachProgress: number; // 0..1 along the track
 }
 
@@ -64,6 +66,7 @@ export interface CinemaStopState {
   durationMin: number;
   reached: boolean;
   rippleProgress: number; // 0..1 right after arrival, >1 once settled
+  visibilityAlpha: number; // 1 permanently for overnight; fades in -> holds -> fades out to 0 for non-overnight
 }
 
 export interface CinemaFrameSample {
@@ -762,6 +765,7 @@ function finalizeTrack(
       center: m.center,
       isDomestic: m.isDomestic,
       isOvernight: m.isOvernight,
+      stays: [...m.stays].sort((a, b) => a.startMs - b.startMs),
       reachProgress: totalLengthKm > 0 ? Math.min(1, Math.max(0, bestCumKm / totalLengthKm)) : 0.5,
     };
   });
@@ -832,8 +836,9 @@ export function buildPeriodOutingTrack(
         existing.durationMin += m.durationMin;
         existing.visitCount += m.visitCount;
         existing.isOvernight = existing.isOvernight || m.isOvernight;
+        existing.stays = [...existing.stays, ...m.stays];
       } else {
-        muniMap.set(m.code, { ...m });
+        muniMap.set(m.code, { ...m, stays: [...m.stays] });
       }
     }
   }
@@ -999,12 +1004,35 @@ export function sampleCinemaFrame(
   }
 
   const rippleDuration = 0.085;
+  const fadeInSpan = 0.018;
+  const holdSpan = track.isPeriodTrack ? 0.085 : 0.145;
+  const fadeOutSpan = track.isPeriodTrack ? 0.055 : 0.075;
+
   const stopStates: CinemaStopState[] = track.stops.map((stop) => {
     const triggerAt = Math.max(0.01, stop.reachProgress - 0.012);
     const reached = progress >= triggerAt;
+    const sinceReach = progress - triggerAt;
     const rippleProgress = reached
-      ? Math.min(1.5, Math.max(0, (progress - triggerAt) / rippleDuration))
+      ? Math.min(1.5, Math.max(0, sinceReach / rippleDuration))
       : -1;
+
+    let visibilityAlpha = 0;
+    if (stop.isOvernight) {
+      // Overnight stays remain permanently visible once reached (and their orange pin is always shown!)
+      visibilityAlpha = reached ? Math.min(1, 0.28 + sinceReach / fadeInSpan) : 0;
+    } else if (reached) {
+      // Non-overnight stops appear while zoomed in during playback, hold briefly, then smoothly fade out
+      if (sinceReach < fadeInSpan) {
+        visibilityAlpha = Math.max(0, sinceReach / fadeInSpan);
+      } else if (sinceReach < fadeInSpan + holdSpan) {
+        visibilityAlpha = 1;
+      } else if (sinceReach < fadeInSpan + holdSpan + fadeOutSpan) {
+        visibilityAlpha = 1 - (sinceReach - fadeInSpan - holdSpan) / fadeOutSpan;
+      } else {
+        visibilityAlpha = 0;
+      }
+    }
+
     return {
       code: stop.code,
       fullLabel: stop.fullLabel,
@@ -1015,6 +1043,7 @@ export function sampleCinemaFrame(
       durationMin: stop.durationMin,
       reached,
       rippleProgress,
+      visibilityAlpha,
     };
   });
 

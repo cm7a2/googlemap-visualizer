@@ -819,6 +819,12 @@ export function detectAllTrips(
         latSum: number;
         lngSum: number;
         wSum: number;
+        stays: Array<{
+          startMs: number;
+          endMs: number;
+          durationMin: number;
+          isOvernight: boolean;
+        }>;
       }
     >();
     const prefSet = new Set<string>();
@@ -878,6 +884,19 @@ export function detectAllTrips(
         existing.latSum += v.lat * weight;
         existing.lngSum += v.lng * weight;
         existing.wSum += weight;
+        const lastStay = existing.stays[existing.stays.length - 1];
+        if (isSameSpotContinuation && lastStay) {
+          lastStay.endMs = Math.max(lastStay.endMs, v.endMs);
+          lastStay.durationMin += v.durationMin;
+          if (visitIsOvernight) lastStay.isOvernight = true;
+        } else {
+          existing.stays.push({
+            startMs: v.startMs,
+            endMs: v.endMs,
+            durationMin: v.durationMin,
+            isOvernight: visitIsOvernight,
+          });
+        }
       } else {
         muniMap.set(key, {
           code: area.code,
@@ -893,6 +912,14 @@ export function detectAllTrips(
           latSum: v.lat * weight,
           lngSum: v.lng * weight,
           wSum: weight,
+          stays: [
+            {
+              startMs: v.startMs,
+              endMs: v.endMs,
+              durationMin: v.durationMin,
+              isOvernight: visitIsOvernight,
+            },
+          ],
         });
       }
     }
@@ -914,6 +941,7 @@ export function detectAllTrips(
         lat: m.latSum / Math.max(m.wSum, 1),
         lng: m.lngSum / Math.max(m.wSum, 1),
       },
+      stays: m.stays,
     }));
 
     const hasRealIntl = sortedMunis.some(
@@ -1077,6 +1105,7 @@ export function aggregateOutingAreas(trips: DetectedTrip[]): {
       latSum: number;
       lngSum: number;
       wSum: number;
+      stays: TripMunicipalitySummary['stays'];
     }
   >();
 
@@ -1106,6 +1135,7 @@ export function aggregateOutingAreas(trips: DetectedTrip[]): {
         existingM.latSum += m.center.lat * w;
         existingM.lngSum += m.center.lng * w;
         existingM.wSum += w;
+        existingM.stays.push(...m.stays);
       } else {
         muniMap.set(m.code, {
           info: m,
@@ -1118,6 +1148,7 @@ export function aggregateOutingAreas(trips: DetectedTrip[]): {
           latSum: m.center.lat * w,
           lngSum: m.center.lng * w,
           wSum: w,
+          stays: [...m.stays],
         });
       }
 
@@ -1149,6 +1180,7 @@ export function aggregateOutingAreas(trips: DetectedTrip[]): {
       outingCount: m.outingIds.size,
       firstDate: m.firstDate,
       lastDate: m.lastDate,
+      stays: [...m.stays].sort((a, b) => b.startMs - a.startMs),
       center: {
         lat: m.latSum / Math.max(m.wSum, 1),
         lng: m.lngSum / Math.max(m.wSum, 1),

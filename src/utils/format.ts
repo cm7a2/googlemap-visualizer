@@ -113,3 +113,25 @@ export function formatTripDurationBadge(days: number, nights: number): string {
   if (nights <= 0 || days <= 1) return '日帰り';
   return `${nights}泊${days}日`;
 }
+
+export function formatStayWindowJP(startMs: number, endMs: number): string {
+  const s = new Date(startMs);
+  const e = new Date(endMs);
+  const sy = s.getFullYear();
+  const sm = s.getMonth() + 1;
+  const sd = s.getDate();
+  const ey = e.getFullYear();
+  const em = e.getMonth() + 1;
+  const ed = e.getDate();
+  const sTime = formatTimeHM(startMs);
+  const eTime = formatTimeHM(endMs);
+
+  if (sy === ey && sm === em && sd === ed) {
+    return `${sy}年${sm}月${sd}日 ${sTime} 〜 ${eTime}`;
+  }
+  if (sy === ey) {
+    return `${sy}年${sm}月${sd}日 ${sTime} 〜 ${em}月${ed}日 ${eTime}`;
+  }
+  return `${sy}年${sm}月${sd}日 ${sTime} 〜 ${ey}年${em}月${ed}日 ${eTime}`;
+}
+

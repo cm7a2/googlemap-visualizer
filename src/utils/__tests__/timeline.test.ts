@@ -732,5 +732,25 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
       measureTextWidth: (label) => label.length * 10,
     });
     expect(densePlacements).toHaveLength(20);
+
+    // Overnight stays keep visibilityAlpha === 1 permanently while non-overnight stays fade in then fade out to 0!
+    const dayStop = yearTrack.stops.find((s) => !s.isOvernight && s.reachProgress < 0.72);
+    const overnightStop = yearTrack.stops.find((s) => s.isOvernight && s.reachProgress < 0.85);
+    expect(dayStop).toBeDefined();
+    expect(overnightStop).toBeDefined();
+    expect(overnightStop!.stays.length).toBeGreaterThanOrEqual(1);
+    expect(overnightStop!.stays[0].endMs).toBeGreaterThan(overnightStop!.stays[0].startMs);
+
+    // Right after dayStop arrival -> clearly visible
+    const frameAtDay = sampleCinemaFrame(yearTrack, Math.min(1, dayStop!.reachProgress + 0.03));
+    const dayStateVisible = frameAtDay.stopStates.find((s) => s.code === dayStop!.code);
+    expect(dayStateVisible?.visibilityAlpha).toBeGreaterThan(0.8);
+
+    // At the end of the track -> dayStop has smoothly faded out to 0 while overnightStop stays permanently visible at 1!
+    const frameEnd = sampleCinemaFrame(yearTrack, 1.0);
+    const dayStateEnd = frameEnd.stopStates.find((s) => s.code === dayStop!.code);
+    const overnightStateEnd = frameEnd.stopStates.find((s) => s.code === overnightStop!.code);
+    expect(dayStateEnd?.visibilityAlpha).toBe(0);
+    expect(overnightStateEnd?.visibilityAlpha).toBe(1);
   });
 });
