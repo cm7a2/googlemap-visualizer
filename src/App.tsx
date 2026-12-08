@@ -9,7 +9,12 @@ import { ImportView } from './components/ImportView';
 import { OutingList } from './components/OutingList';
 import { OutingMapView } from './components/OutingMapView';
 import { PeriodFilterBar } from './components/PeriodFilterBar';
-import { TrajectoryCinemaModal } from './components/TrajectoryCinemaModal';
+import {
+  TrajectoryCinemaModal,
+  type CinemaMapTheme,
+  type CinemaOutingNav,
+  type CinemaPlaybackSpeed,
+} from './components/TrajectoryCinemaModal';
 import type {
   DetectedTrip,
   OutingThresholdKm,
@@ -272,6 +277,9 @@ export default function App() {
     return '全期間の軌跡を再生';
   }, [period]);
 
+  const [cinemaTheme, setCinemaTheme] = useState<CinemaMapTheme>('dark');
+  const [cinemaSpeed, setCinemaSpeed] = useState<CinemaPlaybackSpeed>(1);
+
   // Active fullscreen cinema track (either a selected outing OR the entire year/period!)
   const activeCinemaTrack: AnimatedOutingTrack | null = useMemo(() => {
     if (!cinemaSelection) return null;
@@ -282,6 +290,27 @@ export default function App() {
     }
     return buildPeriodOutingTrack(filteredTrips, homeBase, periodTitle);
   }, [cinemaSelection, filteredTrips, homeBase, periodTitle]);
+
+  // Prev/Next outing navigation when viewing an individual outing card in the fullscreen popup
+  const cinemaOutingNav: CinemaOutingNav | undefined = useMemo(() => {
+    if (cinemaSelection?.kind !== 'trip' || filteredTrips.length <= 1) return undefined;
+    const idx = filteredTrips.findIndex((t) => t.id === cinemaSelection.tripId);
+    if (idx < 0) return undefined;
+    const prevTrip = idx > 0 ? filteredTrips[idx - 1] : null;
+    const nextTrip = idx < filteredTrips.length - 1 ? filteredTrips[idx + 1] : null;
+    return {
+      currentIndex: idx,
+      totalCount: filteredTrips.length,
+      prevTitle: prevTrip ? prevTrip.title : null,
+      nextTitle: nextTrip ? nextTrip.title : null,
+      onPrev: () => {
+        if (prevTrip) setCinemaSelection({ kind: 'trip', tripId: prevTrip.id });
+      },
+      onNext: () => {
+        if (nextTrip) setCinemaSelection({ kind: 'trip', tripId: nextTrip.id });
+      },
+    };
+  }, [cinemaSelection, filteredTrips]);
 
   const totalOutingDays = useMemo(
     () => periodTrips.reduce((sum, t) => sum + t.days, 0),
@@ -497,6 +526,11 @@ export default function App() {
           key={activeCinemaTrack.trackId}
           track={activeCinemaTrack}
           homeBase={homeBase}
+          outingNav={cinemaOutingNav}
+          initialTheme={cinemaTheme}
+          onThemeChange={setCinemaTheme}
+          initialSpeed={cinemaSpeed}
+          onSpeedChange={setCinemaSpeed}
           onClose={() => setCinemaSelection(null)}
         />
       )}

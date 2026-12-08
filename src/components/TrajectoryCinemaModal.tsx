@@ -1,5 +1,7 @@
 import {
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Layers,
   Loader2,
@@ -15,7 +17,14 @@ import {
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type TouchEvent as ReactTouchEvent,
+} from 'react';
 import type { HomeBaseInfo } from '../utils/analytics';
 import {
   buildCinemaCameraPlan,
@@ -48,12 +57,29 @@ import {
 
 maplibregl.setWorkerUrl(maplibreWorkerUrl);
 
-type MapTheme = 'dark' | 'light' | 'detail';
-type PlaybackSpeed = 0.5 | 0.75 | 1 | 2;
+export type CinemaMapTheme = 'dark' | 'light' | 'detail';
+export type CinemaPlaybackSpeed = 0.5 | 0.75 | 1 | 2;
+
+export interface CinemaOutingNav {
+  currentIndex: number;
+  totalCount: number;
+  prevTitle: string | null;
+  nextTitle: string | null;
+  onPrev: () => void;
+  onNext: () => void;
+}
+
+type MapTheme = CinemaMapTheme;
+type PlaybackSpeed = CinemaPlaybackSpeed;
 
 interface TrajectoryCinemaModalProps {
   track: AnimatedOutingTrack;
   homeBase: HomeBaseInfo | null;
+  outingNav?: CinemaOutingNav;
+  initialTheme?: CinemaMapTheme;
+  onThemeChange?: (theme: CinemaMapTheme) => void;
+  initialSpeed?: CinemaPlaybackSpeed;
+  onSpeedChange?: (speed: CinemaPlaybackSpeed) => void;
   onClose: () => void;
 }
 
@@ -140,6 +166,11 @@ function buildCinemaBaseStyle(theme: MapTheme): maplibregl.StyleSpecification {
 export function TrajectoryCinemaModal({
   track,
   homeBase,
+  outingNav,
+  initialTheme = 'dark',
+  onThemeChange,
+  initialSpeed = 1,
+  onSpeedChange,
   onClose,
 }: TrajectoryCinemaModalProps) {
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -147,7 +178,14 @@ export function TrajectoryCinemaModal({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const styleReadyRef = useRef(false);
 
-  const [theme, setTheme] = useState<MapTheme>('dark');
+  const [theme, setThemeState] = useState<MapTheme>(initialTheme);
+  const setTheme = useCallback(
+    (next: MapTheme) => {
+      setThemeState(next);
+      onThemeChange?.(next);
+    },
+    [onThemeChange]
+  );
   const [styleLoadedTick, setStyleLoadedTick] = useState(0);
 
   // Playback state
@@ -157,7 +195,17 @@ export function TrajectoryCinemaModal({
 
   const [isPlaying, setIsPlaying] = useState(!prefersReducedMotion);
   const [autoCamera, setAutoCamera] = useState(true);
-  const [speed, setSpeed] = useState<PlaybackSpeed>(1);
+  const [speed, setSpeedState] = useState<PlaybackSpeed>(initialSpeed);
+  const setSpeed = useCallback(
+    (updater: PlaybackSpeed | ((curr: PlaybackSpeed) => PlaybackSpeed)) => {
+      setSpeedState((curr) => {
+        const next = typeof updater === 'function' ? updater(curr) : updater;
+        onSpeedChange?.(next);
+        return next;
+      });
+    },
+    [onSpeedChange]
+  );
   const [hudProgress, setHudProgress] = useState(prefersReducedMotion ? 1 : 0);
   const [hudTimeMs, setHudTimeMs] = useState(prefersReducedMotion ? track.endMs : track.startMs);
   const [hudDistanceKm, setHudDistanceKm] = useState(
@@ -167,6 +215,12 @@ export function TrajectoryCinemaModal({
     track.stops[0]?.fullLabel ?? homeBase?.areaLabel ?? ''
   );
   const [hudOutingTitle, setHudOutingTitle] = useState(track.legs[0]?.outingTitle ?? track.title);
+
+  // Swipe state for mobile left/right navigation between outings
+  const swipeStartRef = useRef<{ x: number; y: number; dx: number; locked: 'h' | 'v' | null } | null>(
+    null
+  );
+  const [swipeDx, setSwipeDx] = useState(0);
 
   // Direct DOM refs for zero-React-rerender 60fps HUD telemetry during active playback
   const hudDateElRef = useRef<HTMLSpanElement>(null);
@@ -195,9 +249,11 @@ export function TrajectoryCinemaModal({
   const fixedCalloutsRef = useRef<Map<string, FixedCalloutOffset> | undefined>(undefined);
   const lastCameraPoseRef = useRef<CameraPose | null>(null);
   const isExportingRef = useRef(false);
+  const exportedVideoRef = useRef<ExportVideoResult | null>(null);
   const onCloseRef = useRef(onClose);
-  const speedRef = useRef<PlaybackSpeed>(1);
-  const themeRef = useRef<MapTheme>('dark');
+  const outingNavRef = useRef(outingNav);
+  const speedRef = useRef<PlaybackSpeed>(initialSpeed);
+  const themeRef = useRef<MapTheme>(initialTheme);
   const rafRef = useRef<number | null>(null);
   const lastFrameMsRef = useRef(0);
   const lastHudSyncMsRef = useRef(0);
@@ -219,8 +275,16 @@ export function TrajectoryCinemaModal({
   }, [isExporting]);
 
   useEffect(() => {
+    exportedVideoRef.current = exportedVideo;
+  }, [exportedVideo]);
+
+  useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+
+  useEffect(() => {
+    outingNavRef.current = outingNav;
+  }, [outingNav]);
 
   useEffect(() => {
     themeRef.current = theme;
@@ -245,14 +309,23 @@ export function TrajectoryCinemaModal({
     );
   }, [track]);
 
-  // Mount/unmount ONLY: lock background scroll, Escape key, and abort/revoke only when modal truly unmounts!
+  // Mount/unmount ONLY: lock background scroll, Escape & ArrowLeft/ArrowRight keys, and abort/revoke on unmount
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isExportingRef.current) {
+      if (isExportingRef.current) return;
+      if (e.key === 'Escape') {
         onCloseRef.current();
+      } else if (!exportedVideoRef.current && outingNavRef.current) {
+        if (e.key === 'ArrowLeft' && outingNavRef.current.prevTitle) {
+          e.preventDefault();
+          outingNavRef.current.onPrev();
+        } else if (e.key === 'ArrowRight' && outingNavRef.current.nextTitle) {
+          e.preventDefault();
+          outingNavRef.current.onNext();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -569,6 +642,18 @@ export function TrajectoryCinemaModal({
     renderOverlayFrame(progressRef.current, performance.now(), false);
   }, [styleLoadedTick, theme, choroplethGeo, renderOverlayFrame]);
 
+  // Disable single-finger dragPan while auto-camera + swipe navigation are active so left/right swipe is effortless;
+  // switching to 「全体」 free-explore mode re-enables dragPan immediately!
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.dragPan) return;
+    if (autoCamera && Boolean(outingNav)) {
+      map.dragPan.disable();
+    } else {
+      map.dragPan.enable();
+    }
+  }, [autoCamera, outingNav, styleLoadedTick]);
+
   // Continuous 60fps requestAnimationFrame loop driving smooth 3-phase cinema camera & glowing trajectory
   useEffect(() => {
     // Fluid 3-phase duration (opening overview + zoomed aerial follow + closing overview pullback)
@@ -747,8 +832,76 @@ export function TrajectoryCinemaModal({
     }
   };
 
+  const handleTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (!outingNav || isExporting || exportedVideo || e.touches.length !== 1) {
+      swipeStartRef.current = null;
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'button, input, select, a, .cinema-playback-dock, .cinema-top-actions, .maplibregl-ctrl'
+      )
+    ) {
+      swipeStartRef.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    swipeStartRef.current = { x: t.clientX, y: t.clientY, dx: 0, locked: null };
+    setSwipeDx(0);
+  };
+
+  const handleTouchMove = (e: ReactTouchEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    if (!start || !outingNav || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+
+    if (!start.locked) {
+      if (Math.abs(dx) < 14 && Math.abs(dy) < 14) return;
+      start.locked = Math.abs(dx) > Math.abs(dy) * 1.25 ? 'h' : 'v';
+    }
+    if (start.locked !== 'h') return;
+
+    // Gentle rubber-band resistance when there is no outing on that side
+    const blocked = (dx > 0 && !outingNav.prevTitle) || (dx < 0 && !outingNav.nextTitle);
+    const visualDx = blocked ? dx * 0.28 : Math.max(-140, Math.min(140, dx));
+    start.dx = dx;
+    setSwipeDx(visualDx);
+  };
+
+  const handleTouchEnd = () => {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    setSwipeDx(0);
+
+    if (!start || start.locked !== 'h' || !outingNav) return;
+    if (start.dx <= -52 && outingNav.nextTitle) {
+      outingNav.onNext();
+    } else if (start.dx >= 52 && outingNav.prevTitle) {
+      outingNav.onPrev();
+    }
+  };
+
+  const handleTouchCancel = () => {
+    swipeStartRef.current = null;
+    setSwipeDx(0);
+  };
+
   const { dateLine, timeLine } = formatCinemaDateParts(hudTimeMs);
   const distText = formatCinemaDistanceKm(hudDistanceKm);
+
+  const swipeFeedbackText =
+    Math.abs(swipeDx) >= 22 && outingNav
+      ? swipeDx < 0
+        ? outingNav.nextTitle
+          ? `次のおでかけ: ${outingNav.nextTitle}`
+          : '最後のおでかけです'
+        : outingNav.prevTitle
+          ? `前のおでかけ: ${outingNav.prevTitle}`
+          : '最初のおでかけです'
+      : null;
 
   return (
     <div
@@ -759,15 +912,68 @@ export function TrajectoryCinemaModal({
       aria-label={`${track.title} の移動軌跡アニメーション`}
     >
       {/* Fullscreen MapLibre GL Canvas + Synchronized 60fps Glowing Light-Beam Overlay */}
-      <div className="cinema-stage">
+      <div
+        className="cinema-stage"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
+      >
         <div ref={mapContainerRef} id="cinema-map-canvas" className="cinema-map-layer" />
         <canvas ref={overlayCanvasRef} id="cinema-glow-canvas" className="cinema-overlay-canvas" />
+
+        {/* Left / Right Outing Navigation Arrows (complements mobile left/right swipe & desktop Arrow keys) */}
+        {outingNav && !isExporting && !exportedVideo && (
+          <>
+            <button
+              id="cinema-nav-prev"
+              type="button"
+              className="cinema-nav-arrow prev"
+              aria-label={outingNav.prevTitle ? `前のおでかけ: ${outingNav.prevTitle}` : '前のおでかけはありません'}
+              title={outingNav.prevTitle ? `前のおでかけ: ${outingNav.prevTitle}` : undefined}
+              disabled={!outingNav.prevTitle}
+              onClick={outingNav.onPrev}
+            >
+              <ChevronLeft size={22} aria-hidden="true" />
+            </button>
+            <button
+              id="cinema-nav-next"
+              type="button"
+              className="cinema-nav-arrow next"
+              aria-label={outingNav.nextTitle ? `次のおでかけ: ${outingNav.nextTitle}` : '次のおでかけはありません'}
+              title={outingNav.nextTitle ? `次のおでかけ: ${outingNav.nextTitle}` : undefined}
+              disabled={!outingNav.nextTitle}
+              onClick={outingNav.onNext}
+            >
+              <ChevronRight size={22} aria-hidden="true" />
+            </button>
+          </>
+        )}
+
+        {/* Live Swipe Preview Pill */}
+        {swipeFeedbackText && (
+          <div
+            className="cinema-swipe-pill"
+            style={{
+              transform: `translate(calc(-50% + ${Math.round(swipeDx * 0.25)}px), -50%)`,
+            }}
+          >
+            {swipeDx > 0 && <ChevronLeft size={16} aria-hidden="true" />}
+            <span>{swipeFeedbackText}</span>
+            {swipeDx < 0 && <ChevronRight size={16} aria-hidden="true" />}
+          </div>
+        )}
 
         {/* TOP-LEFT CINEMA HUD: 年月日・日時・移動距離・現在地 */}
         <div id="cinema-telemetry-hud" className="cinema-telemetry-hud">
           <div className="cinema-hud-tag">
             <span className="live-dot" aria-hidden="true" />
             <span>{track.title}</span>
+            {outingNav && (
+              <span className="cinema-hud-counter tabular">
+                {outingNav.currentIndex + 1} / {outingNav.totalCount}
+              </span>
+            )}
           </div>
 
           <div className="cinema-hud-datetime tabular">

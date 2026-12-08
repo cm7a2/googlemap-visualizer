@@ -2622,3 +2622,93 @@ a:focus-visible {
   display: none;
 }
 
+.cinema-hud-counter {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #e2e8f0;
+  font-size: 0.68rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.cinema-nav-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 9;
+  width: 38px;
+  height: 54px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(10, 17, 30, 0.56);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #f8fafc;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 140ms ease, transform 140ms ease, opacity 140ms ease;
+}
+
+.cinema-nav-arrow.prev {
+  left: 10px;
+}
+
+.cinema-nav-arrow.next {
+  right: 10px;
+}
+
+.cinema-nav-arrow:hover:not(:disabled) {
+  background: rgba(15, 118, 110, 0.72);
+  border-color: rgba(94, 234, 212, 0.55);
+}
+
+.cinema-nav-arrow:disabled {
+  opacity: 0.22;
+  cursor: default;
+}
+
+.cinema-swipe-pill {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 14;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: rgba(10, 17, 30, 0.88);
+  border: 1px solid rgba(94, 234, 212, 0.48);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #f8fafc;
+  font-size: 0.82rem;
+  font-weight: 700;
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: calc(100vw - 48px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+@media (max-width: 640px) {
+  .cinema-nav-arrow {
+    width: 32px;
+    height: 46px;
+    border-radius: 12px;
+  }
+
+  .cinema-nav-arrow.prev {
+    left: 6px;
+  }
+
+  .cinema-nav-arrow.next {
+    right: 6px;
+  }
+}
+
+
