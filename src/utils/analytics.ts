@@ -615,8 +615,36 @@ export function detectAllTrips(
       (p) => p.endMs >= outboundWindowStart && p.startMs <= returnWindowEnd
     );
 
-    const startDate = visits[0].localDate;
-    const endDate = visits[visits.length - 1].localDate;
+    let startDate = visits[0].localDate;
+    let endDate = visits[visits.length - 1].endLocalDate || visits[visits.length - 1].localDate;
+    for (const v of visits) {
+      if (v.localDate < startDate) startDate = v.localDate;
+      const vEnd = v.endLocalDate || v.localDate;
+      if (vEnd > endDate) endDate = vEnd;
+    }
+
+    // Also reflect overnight outbound/return long-distance travel (e.g., overnight ferry/bus/flight)
+    for (const a of tripActivities) {
+      if (a.distanceMeters < 30_000) continue;
+      if (
+        a.startMs < firstStartMs &&
+        a.endMs >= firstStartMs - 3 * 3_600_000 &&
+        a.endMs <= firstStartMs + 30 * 60_000 &&
+        a.localDate < startDate
+      ) {
+        startDate = a.localDate;
+      }
+      const aEnd = a.endLocalDate || a.localDate;
+      if (
+        a.startMs >= lastEndMs - 30 * 60_000 &&
+        a.startMs <= lastEndMs + 3 * 3_600_000 &&
+        a.endMs > lastEndMs &&
+        aEnd > endDate
+      ) {
+        endDate = aEnd;
+      }
+    }
+
     const days = countCalendarDays(startDate, endDate);
     const nights = Math.max(0, days - 1);
 

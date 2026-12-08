@@ -415,5 +415,29 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     // Verify both glitch points were dropped
     expect(sanitized.some(([, lat]) => Math.abs(lat - 36.5) < 0.05)).toBe(false);
     expect(sanitized.some(([lng]) => Math.abs(lng - 138.0) < 0.05)).toBe(false);
+
+    // 4. Overnight ferry departure (7/1 19:00 -> 7/2 13:30) and overnight stay (7/3 -> 7/4) count all 4 days (3泊4日)
+    expect(trips[0].startDate).toBe('2026-07-01');
+    expect(trips[0].endDate).toBe('2026-07-04');
+    expect(trips[0].nights).toBe(3);
+    expect(trips[0].days).toBe(4);
+
+    // 5. Single overnight stay in Karuizawa (2025-05-03 11:00 -> 2025-05-04 14:30) must be 1泊2日, NOT 日帰り!
+    const sample = buildSampleTimelineJson();
+    const parsedSample = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
+    const sampleHome = detectHomeBase(parsedSample);
+    const sampleTrips = detectAllTrips(parsedSample, sampleHome, 50, {});
+    const karuizawa = sampleTrips.find((t) => t.startDate === '2025-05-03');
+    expect(karuizawa).toBeDefined();
+    expect(karuizawa!.endDate).toBe('2025-05-04');
+    expect(karuizawa!.nights).toBe(1);
+    expect(karuizawa!.days).toBe(2);
+
+    // Hokkaido (2024-08-12 -> 2024-08-15) must be 3泊4日!
+    const hokkaido = sampleTrips.find((t) => t.startDate === '2024-08-12');
+    expect(hokkaido).toBeDefined();
+    expect(hokkaido!.endDate).toBe('2024-08-15');
+    expect(hokkaido!.nights).toBe(3);
+    expect(hokkaido!.days).toBe(4);
   });
 });

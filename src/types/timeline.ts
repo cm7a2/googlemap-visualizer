@@ -31,7 +31,8 @@ export interface VisitRecord {
   startMs: number;
   endMs: number;
   durationMin: number;
-  localDate: string; // YYYY-MM-DD in local timezone of record
+  localDate: string; // YYYY-MM-DD of startTime in local timezone
+  endLocalDate: string; // YYYY-MM-DD of endTime in local timezone
   localYear: number;
   localMonth: number; // 1-12
   lat: number;
@@ -48,7 +49,8 @@ export interface ActivityRecord {
   startMs: number;
   endMs: number;
   durationMin: number;
-  localDate: string; // YYYY-MM-DD
+  localDate: string; // YYYY-MM-DD of startTime
+  endLocalDate: string; // YYYY-MM-DD of endTime
   localYear: number;
   localMonth: number; // 1-12
   mode: TransportMode;
