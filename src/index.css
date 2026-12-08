@@ -87,6 +87,34 @@ a:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+.osm-status-note {
+  font-size: 0.76rem;
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+}
+
+.osm-status-note.error {
+  color: #991b1b;
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
 /* =========================================================
    App Shell & Header
    ========================================================= */

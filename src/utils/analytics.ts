@@ -165,13 +165,19 @@ export function filterPathsByPeriod(paths: PathSegment[], period: PeriodFilter):
   return paths.filter((p) => matchesPeriod(p.localYear, p.localMonth, period));
 }
 
+export function getVisitPlaceKey(visit: VisitRecord): string {
+  return visit.placeId ?? `coord:${visit.lat.toFixed(3)},${visit.lng.toFixed(3)}`;
+}
+
 export function getVisitDisplayName(
   visit: VisitRecord,
-  customNames: Record<string, string>
+  customNames: Record<string, string>,
+  osmNames: Record<string, string> = {}
 ): string {
-  const customKey = visit.placeId ?? `coord:${visit.lat.toFixed(3)},${visit.lng.toFixed(3)}`;
-  if (customNames[customKey]) return customNames[customKey];
+  const key = getVisitPlaceKey(visit);
+  if (customNames[key]) return customNames[key];
   if (visit.placeName) return visit.placeName;
+  if (osmNames[key]) return osmNames[key];
   if (visit.semanticType === 'home') return '自宅';
   if (visit.semanticType === 'work') return '職場・学校';
   const area = lookupOfflineArea(visit.lat, visit.lng);
@@ -184,7 +190,8 @@ export function getVisitDisplayName(
 export function aggregatePlaces(
   visits: VisitRecord[],
   homeBase: HomeBaseInfo | null,
-  customNames: Record<string, string>
+  customNames: Record<string, string>,
+  osmNames: Record<string, string> = {}
 ): AggregatedPlace[] {
   interface MutablePlace {
     id: string;
@@ -255,7 +262,7 @@ export function aggregatePlaces(
         mergeVisit(matched, v);
       } else {
         spatialClusters.push({
-          id: `coord:${v.lat.toFixed(3)},${v.lng.toFixed(3)}`,
+          id: getVisitPlaceKey(v),
           latSum: v.lat,
           lngSum: v.lng,
           lat: v.lat,
@@ -275,8 +282,9 @@ export function aggregatePlaces(
   const result: AggregatedPlace[] = all.map((p) => {
     const area = lookupOfflineArea(p.lat, p.lng);
     const customName = customNames[p.id];
-    let displayName = customName || p.placeName || area.label;
-    if (!customName && !p.placeName) {
+    const osmName = osmNames[p.id];
+    let displayName = customName || p.placeName || osmName || area.label;
+    if (!customName && !p.placeName && !osmName) {
       if (p.semanticType === 'home') displayName = `自宅（${area.label}）`;
       else if (p.semanticType === 'work') displayName = `職場・学校（${area.label}）`;
     }
@@ -293,6 +301,7 @@ export function aggregatePlaces(
       country: area.country,
       isDomestic: area.isDomestic,
       customName,
+      osmName,
       visitCount: p.visits.length,
       totalDurationMin: p.totalDurationMin,
       firstVisitDate: p.firstVisitDate,
@@ -314,7 +323,8 @@ export function detectAllTrips(
   data: ParsedTimelineData,
   homeBase: HomeBaseInfo | null,
   thresholdKm: number,
-  customNames: Record<string, string>
+  customNames: Record<string, string>,
+  osmNames: Record<string, string> = {}
 ): DetectedTrip[] {
   if (!homeBase || data.visits.length === 0) return [];
 
@@ -526,7 +536,7 @@ export function detectAllTrips(
     );
 
     // Build day-by-day itinerary
-    const schedule = buildTripSchedule(visits, tripActivities, customNames);
+    const schedule = buildTripSchedule(visits, tripActivities, customNames, osmNames);
 
     trips.push({
       id: `trip-${startDate}-${idx}`,
@@ -565,7 +575,8 @@ export function detectAllTrips(
 function buildTripSchedule(
   visits: VisitRecord[],
   activities: ActivityRecord[],
-  customNames: Record<string, string>
+  customNames: Record<string, string>,
+  osmNames: Record<string, string>
 ): TripDaySchedule[] {
   const byDate = new Map<string, TripDayItem[]>();
 
@@ -580,7 +591,7 @@ function buildTripSchedule(
 
   for (const v of visits) {
     const area = lookupOfflineArea(v.lat, v.lng);
-    const name = getVisitDisplayName(v, customNames);
+    const name = getVisitDisplayName(v, customNames, osmNames);
     pushItem(v.localDate, {
       type: 'visit',
       startMs: v.startMs,
@@ -588,6 +599,7 @@ function buildTripSchedule(
       durationMin: v.durationMin,
       title: name,
       subtitle: name !== area.label ? area.label : undefined,
+      placeKey: getVisitPlaceKey(v),
       lat: v.lat,
       lng: v.lng,
     });
@@ -642,7 +654,8 @@ export function computeTimelineAnalytics(
   period: PeriodFilter,
   homeBase: HomeBaseInfo | null,
   allTrips: DetectedTrip[],
-  customNames: Record<string, string>
+  customNames: Record<string, string>,
+  osmNames: Record<string, string> = {}
 ): TimelineAnalytics {
   const visits = filterVisitsByPeriod(data.visits, period);
   const activities = filterActivitiesByPeriod(data.activities, period);
@@ -727,7 +740,7 @@ export function computeTimelineAnalytics(
     }
   }
 
-  const places = aggregatePlaces(visits, homeBase, customNames);
+  const places = aggregatePlaces(visits, homeBase, customNames, osmNames);
 
   return {
     visits,

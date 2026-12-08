@@ -4,9 +4,11 @@ import {
   Compass,
   Globe,
   Home,
+  Loader2,
   Map as MapIcon,
   MapPin,
   Route,
+  Sparkles,
 } from 'lucide-react';
 import { useState } from 'react';
 import { JAPAN_PREFECTURES } from '../data/gazetteer';
@@ -15,6 +17,7 @@ import {
   type DetectedTrip,
   type TimelineAnalytics,
 } from '../types/timeline';
+import { getVisitPlaceKey } from '../utils/analytics';
 import {
   formatDateJP,
   formatDateRangeJP,
@@ -23,6 +26,7 @@ import {
   formatTimeHM,
   formatTripDurationBadge,
 } from '../utils/format';
+import type { SpotLookupInput, SpotLookupResult } from '../utils/overpass';
 import { TransportIcon } from './TransportIcon';
 
 interface TripsTabProps {
@@ -30,6 +34,11 @@ interface TripsTabProps {
   tripThresholdKm: number;
   onChangeThresholdKm: (km: number) => void;
   onViewTripOnMap: (trip: DetectedTrip) => void;
+  onLookupSpots: (
+    spots: SpotLookupInput[],
+    allowNominatimFallback?: boolean,
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<SpotLookupResult>;
 }
 
 export function TripsTab({
@@ -37,10 +46,15 @@ export function TripsTab({
   tripThresholdKm,
   onChangeThresholdKm,
   onViewTripOnMap,
+  onLookupSpots,
 }: TripsTabProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [selectedPref, setSelectedPref] = useState<string | null>(null);
   const [showAll47, setShowAll47] = useState(false);
+  const [loadingTripId, setLoadingTripId] = useState<string | null>(null);
+  const [tripLookupNotice, setTripLookupNotice] = useState<
+    Record<string, { message: string; isError?: boolean }>
+  >({});
 
   const visitedPrefSet = new Set(analytics.visitedPrefectures);
   const overseasCountries = analytics.visitedCountries.filter((c) => c !== '日本');
@@ -273,6 +287,54 @@ export function TripsTab({
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
+                          disabled={loadingTripId !== null}
+                          title="OpenStreetMap Overpass APIでこの旅行のPA・観光地・ホテル名を取得（自宅・職場は除外）"
+                          onClick={async () => {
+                            setLoadingTripId(trip.id);
+                            try {
+                              const spots: SpotLookupInput[] = trip.visits.map((v) => ({
+                                key: getVisitPlaceKey(v),
+                                lat: v.lat,
+                                lng: v.lng,
+                                semanticType: v.semanticType,
+                              }));
+                              const res = await onLookupSpots(spots, false);
+                              setExpandedId(trip.id);
+                              setTripLookupNotice((prev) => ({
+                                ...prev,
+                                [trip.id]: {
+                                  message:
+                                    res.foundCount > 0
+                                      ? `${res.queriedCount}ヶ所中 ${res.foundCount}ヶ所の施設名を取得しました（端末にキャッシュ保存）`
+                                      : '該当エリアにOSM施設名が見つかりませんでした',
+                                },
+                              }));
+                            } catch (err) {
+                              setTripLookupNotice((prev) => ({
+                                ...prev,
+                                [trip.id]: {
+                                  isError: true,
+                                  message:
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Overpass APIの取得に失敗しました',
+                                },
+                              }));
+                            } finally {
+                              setLoadingTripId(null);
+                            }
+                          }}
+                        >
+                          {loadingTripId === trip.id ? (
+                            <Loader2 size={14} className="spin" aria-hidden="true" />
+                          ) : (
+                            <Sparkles size={14} aria-hidden="true" />
+                          )}
+                          施設名取得
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
                           onClick={() => onViewTripOnMap(trip)}
                         >
                           <MapIcon size={14} aria-hidden="true" />
@@ -293,6 +355,14 @@ export function TripsTab({
                         </button>
                       </div>
                     </div>
+
+                    {tripLookupNotice[trip.id] && (
+                      <div
+                        className={`osm-status-note ${tripLookupNotice[trip.id].isError ? 'error' : ''}`}
+                      >
+                        {tripLookupNotice[trip.id].message}
+                      </div>
+                    )}
 
                     <div className="trip-metrics tabular">
                       <span className="trip-metric">
@@ -362,6 +432,17 @@ export function TripsTab({
                                 <strong style={{ fontWeight: item.type === 'visit' ? 600 : 500 }}>
                                   {item.title}
                                 </strong>
+                                {item.type === 'visit' && item.subtitle && (
+                                  <span
+                                    style={{
+                                      color: 'var(--ink-secondary)',
+                                      fontSize: '0.76rem',
+                                      marginLeft: 6,
+                                    }}
+                                  >
+                                    （{item.subtitle}）
+                                  </span>
+                                )}
                                 {item.type === 'visit' ? (
                                   <span style={{ color: 'var(--ink-muted)', marginLeft: 8 }} className="tabular">
                                     滞在 {formatDurationMin(item.durationMin)}

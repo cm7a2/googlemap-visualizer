@@ -25,6 +25,11 @@ import {
   detectAllTrips,
   detectHomeBase,
 } from './utils/analytics';
+import {
+  lookupSpotsViaOverpass,
+  type SpotLookupInput,
+  type SpotLookupResult,
+} from './utils/overpass';
 import { buildSampleTimelineJson } from './utils/sampleData';
 import { parseTimelineFiles } from './utils/timelineParser';
 import type { WorkerMessage } from './workers/parseWorker';
@@ -32,10 +37,11 @@ import type { WorkerMessage } from './workers/parseWorker';
 type ActiveTab = 'overview' | 'transport' | 'map' | 'trips';
 
 const CUSTOM_NAMES_STORAGE_KEY = 'timeline_atlas_place_names_v1';
+const OSM_NAMES_STORAGE_KEY = 'timeline_atlas_osm_names_v1';
 
-function loadCustomNames(): Record<string, string> {
+function loadStoredRecord(key: string): Record<string, string> {
   try {
-    const raw = window.localStorage.getItem(CUSTOM_NAMES_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
@@ -53,7 +59,12 @@ export default function App() {
     month: 1,
   }));
   const [tripThresholdKm, setTripThresholdKm] = useState<number>(50);
-  const [customNames, setCustomNames] = useState<Record<string, string>>(loadCustomNames);
+  const [customNames, setCustomNames] = useState<Record<string, string>>(() =>
+    loadStoredRecord(CUSTOM_NAMES_STORAGE_KEY)
+  );
+  const [osmNames, setOsmNames] = useState<Record<string, string>>(() =>
+    loadStoredRecord(OSM_NAMES_STORAGE_KEY)
+  );
   const [mapFocus, setMapFocus] = useState<MapFocusTarget>(null);
 
   // Parsing state
@@ -189,21 +200,54 @@ export default function App() {
     [timelineData]
   );
 
+  const handleLookupSpots = useCallback(
+    async (
+      spots: SpotLookupInput[],
+      allowNominatimFallback = false,
+      onProgress?: (done: number, total: number) => void
+    ): Promise<SpotLookupResult> => {
+      const result = await lookupSpotsViaOverpass(spots, homeBase, {
+        allowNominatimFallback,
+        onProgress,
+      });
+      if (result.foundCount > 0) {
+        setOsmNames((prev) => {
+          const next = { ...prev, ...result.resolved };
+          try {
+            window.localStorage.setItem(OSM_NAMES_STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // ignore quota errors
+          }
+          return next;
+        });
+      }
+      return result;
+    },
+    [homeBase]
+  );
+
   const allTrips = useMemo(
     () =>
       timelineData
-        ? detectAllTrips(timelineData, homeBase, tripThresholdKm, customNames)
+        ? detectAllTrips(timelineData, homeBase, tripThresholdKm, customNames, osmNames)
         : [],
-    [timelineData, homeBase, tripThresholdKm, customNames]
+    [timelineData, homeBase, tripThresholdKm, customNames, osmNames]
   );
 
   // Memoized analytics for active period filter
   const analytics = useMemo(
     () =>
       timelineData
-        ? computeTimelineAnalytics(timelineData, period, homeBase, allTrips, customNames)
+        ? computeTimelineAnalytics(
+            timelineData,
+            period,
+            homeBase,
+            allTrips,
+            customNames,
+            osmNames
+          )
         : null,
-    [timelineData, period, homeBase, allTrips, customNames]
+    [timelineData, period, homeBase, allTrips, customNames, osmNames]
   );
 
   const handleDrillDown = useCallback((year: number, month?: number) => {
@@ -351,6 +395,7 @@ export default function App() {
                 focusTarget={mapFocus}
                 onClearFocus={() => setMapFocus(null)}
                 onSavePlaceName={handleSavePlaceName}
+                onLookupSpots={handleLookupSpots}
               />
             )}
 
@@ -360,6 +405,7 @@ export default function App() {
                 tripThresholdKm={tripThresholdKm}
                 onChangeThresholdKm={setTripThresholdKm}
                 onViewTripOnMap={handleViewTripOnMap}
+                onLookupSpots={handleLookupSpots}
               />
             )}
           </>

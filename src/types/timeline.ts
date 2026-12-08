@@ -159,6 +159,7 @@ export interface AggregatedPlace {
   country: string;
   isDomestic: boolean;
   customName?: string;
+  osmName?: string;
   visitCount: number;
   totalDurationMin: number;
   firstVisitDate: string;
@@ -174,6 +175,7 @@ export interface TripDayItem {
   durationMin: number;
   title: string;
   subtitle?: string;
+  placeKey?: string;
   mode?: TransportMode;
   distanceKm?: number;
   lat?: number;
@@ -236,13 +238,13 @@ export const TRANSPORT_META: Record<
   TransportMode,
   { label: string; shortLabel: string; color: string; bgTint: string }
 > = {
-  walk: { label: '徒歩・ランニング', shortLabel: '徒歩', color: '#0F766E', bgTint: '#CCFBF1' },
-  train: { label: '電車・地下鉄', shortLabel: '電車', color: '#2563EB', bgTint: '#DBEAFE' },
-  car: { label: '車・タクシー', shortLabel: '車', color: '#D97706', bgTint: '#FEF3C7' },
+  walk: { label: '徒歩', shortLabel: '徒歩', color: '#0F766E', bgTint: '#CCFBF1' },
+  train: { label: '電車', shortLabel: '電車', color: '#2563EB', bgTint: '#DBEAFE' },
+  car: { label: '車', shortLabel: '車', color: '#D97706', bgTint: '#FEF3C7' },
   bus: { label: 'バス', shortLabel: 'バス', color: '#7C3AED', bgTint: '#EDE9FE' },
   bicycle: { label: '自転車', shortLabel: '自転車', color: '#16A34A', bgTint: '#DCFCE7' },
   flight: { label: '飛行機', shortLabel: '飛行機', color: '#0284C7', bgTint: '#E0F2FE' },
-  ferry: { label: '船・フェリー', shortLabel: '船', color: '#0891B2', bgTint: '#CFFAFE' },
+  ferry: { label: 'フェリー', shortLabel: 'フェリー', color: '#0891B2', bgTint: '#CFFAFE' },
   other: { label: 'その他', shortLabel: 'その他', color: '#64748B', bgTint: '#F1F5F9' },
 };
 

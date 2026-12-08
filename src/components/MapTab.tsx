@@ -4,8 +4,11 @@ import {
   ExternalLink,
   Flame,
   Layers,
+  Loader2,
   MapPin,
   Route,
+  Shield,
+  Sparkles,
   Tag,
   X,
 } from 'lucide-react';
@@ -24,6 +27,11 @@ import {
   formatDistanceKm,
   formatDurationMin,
 } from '../utils/format';
+import {
+  isSafeToQueryOsm,
+  type SpotLookupInput,
+  type SpotLookupResult,
+} from '../utils/overpass';
 
 export type MapFocusTarget =
   | { kind: 'trip'; trip: DetectedTrip }
@@ -36,6 +44,11 @@ interface MapTabProps {
   focusTarget: MapFocusTarget;
   onClearFocus: () => void;
   onSavePlaceName: (placeId: string, name: string) => void;
+  onLookupSpots: (
+    spots: SpotLookupInput[],
+    allowNominatimFallback?: boolean,
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<SpotLookupResult>;
 }
 
 type PlaceCategoryFilter = 'all' | 'travel' | 'outing';
@@ -55,6 +68,7 @@ export function MapTab({
   focusTarget,
   onClearFocus,
   onSavePlaceName,
+  onLookupSpots,
 }: MapTabProps) {
   const mapDivRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -71,6 +85,12 @@ export function MapTab({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState<{ placeId: string; value: string } | null>(null);
+  const [isLookingUpSingle, setIsLookingUpSingle] = useState(false);
+  const [batchStatus, setBatchStatus] = useState<{
+    loading: boolean;
+    message: string | null;
+    isError?: boolean;
+  }>({ loading: false, message: null });
 
   // Filtered places for map & ranked list
   const visiblePlaces = useMemo(() => {
@@ -436,13 +456,14 @@ export function MapTab({
 
         <div ref={mapDivRef} id="timeline-leaflet-map" className="leaflet-container-box" />
 
-        {/* Selected Spot Local Label Editor */}
+        {/* Selected Spot Local Label Editor + Overpass Lookup */}
         {selectedPlace ? (
           <div className="spot-detail-bar">
             <div style={{ minWidth: 160 }}>
               <div style={{ fontSize: '0.86rem', fontWeight: 700 }}>{selectedPlace.displayName}</div>
               <div style={{ fontSize: '0.75rem', color: 'var(--ink-muted)' }} className="tabular">
                 滞在 {selectedPlace.visitCount}回 · 計 {formatDurationMin(selectedPlace.totalDurationMin)}
+                {selectedPlace.osmName && !selectedPlace.customName ? ' · OSM取得済' : ''}
               </div>
             </div>
             <form
@@ -458,7 +479,7 @@ export function MapTab({
                 type="text"
                 className="search-input"
                 style={{ height: 32 }}
-                placeholder="この場所にメモ名を付ける（端末内のみ保存）"
+                placeholder="メモ名を付ける（端末内のみ保存）"
                 value={editingName}
                 onChange={(e) =>
                   setEditingDraft({ placeId: selectedPlace.id, value: e.target.value })
@@ -469,16 +490,87 @@ export function MapTab({
                 保存
               </button>
             </form>
-            <a
-              href={buildGoogleMapsLink(selectedPlace.lat, selectedPlace.lng, selectedPlace.placeId)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-secondary btn-sm"
-              style={{ textDecoration: 'none' }}
-            >
-              Googleマップ
-              <ExternalLink size={13} aria-hidden="true" />
-            </a>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              {isSafeToQueryOsm(
+                {
+                  key: selectedPlace.id,
+                  lat: selectedPlace.lat,
+                  lng: selectedPlace.lng,
+                  semanticType: selectedPlace.semanticType,
+                },
+                analytics.homeBase
+              ) ? (
+                <button
+                  id="btn-lookup-single-spot"
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={isLookingUpSingle || batchStatus.loading}
+                  title="OpenStreetMap Overpass APIで周辺の施設名・PA名を取得します"
+                  onClick={async () => {
+                    setIsLookingUpSingle(true);
+                    setBatchStatus({ loading: false, message: null });
+                    try {
+                      const res = await onLookupSpots(
+                        [
+                          {
+                            key: selectedPlace.id,
+                            lat: selectedPlace.lat,
+                            lng: selectedPlace.lng,
+                            semanticType: selectedPlace.semanticType,
+                          },
+                        ],
+                        true
+                      );
+                      const resolvedName = res.resolved[selectedPlace.id];
+                      setBatchStatus({
+                        loading: false,
+                        message: resolvedName
+                          ? `「${resolvedName}」を取得しました（端末にキャッシュ保存）`
+                          : '周辺に該当するOSM施設名が見つかりませんでした',
+                      });
+                    } catch (err) {
+                      setBatchStatus({
+                        loading: false,
+                        isError: true,
+                        message:
+                          err instanceof Error
+                            ? err.message
+                            : 'Overpass APIの取得に失敗しました',
+                      });
+                    } finally {
+                      setIsLookingUpSingle(false);
+                    }
+                  }}
+                >
+                  {isLookingUpSingle ? (
+                    <Loader2 size={14} className="spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles size={14} aria-hidden="true" />
+                  )}
+                  施設名を取得
+                </button>
+              ) : (
+                <span
+                  className="privacy-chip"
+                  style={{ fontSize: '0.73rem' }}
+                  title="プライバシー保護のため自宅・職場の座標は外部APIへ送信しません"
+                >
+                  <Shield size={12} aria-hidden="true" />
+                  自宅・職場は送信除外
+                </span>
+              )}
+
+              <a
+                href={buildGoogleMapsLink(selectedPlace.lat, selectedPlace.lng, selectedPlace.placeId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-secondary btn-sm"
+                style={{ textDecoration: 'none' }}
+              >
+                Googleマップ
+                <ExternalLink size={13} aria-hidden="true" />
+              </a>
+            </div>
           </div>
         ) : (
           <div
@@ -491,7 +583,7 @@ export function MapTab({
               <span style={{ color: '#c85a32', fontWeight: 700, marginLeft: 8 }}>●</span> 旅行先（自宅から{tripThresholdKm}km以上）{' '}
               <span style={{ color: '#0d9488', fontWeight: 700, marginLeft: 8 }}>●</span> 通常スポット
             </span>
-            <span>ピンをタップすると詳細表示・ローカル名付けができます</span>
+            <span>ピンをタップすると詳細表示・施設名取得・メモ登録ができます</span>
           </div>
         )}
       </section>
@@ -527,10 +619,98 @@ export function MapTab({
             id="map-spot-search"
             type="search"
             className="search-input"
-            placeholder="都道府県・エリア・メモ名で絞り込み..."
+            placeholder="都道府県・施設名・メモ名で絞り込み..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <button
+              id="btn-lookup-batch-spots"
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ width: '100%' }}
+              disabled={batchStatus.loading || isLookingUpSingle}
+              onClick={async () => {
+                const unresolved = visiblePlaces
+                  .filter(
+                    (p) =>
+                      !p.customName &&
+                      !p.osmName &&
+                      isSafeToQueryOsm(
+                        {
+                          key: p.id,
+                          lat: p.lat,
+                          lng: p.lng,
+                          semanticType: p.semanticType,
+                        },
+                        analytics.homeBase
+                      )
+                  )
+                  .slice(0, 28);
+
+                if (unresolved.length === 0) {
+                  setBatchStatus({
+                    loading: false,
+                    message: '表示中の対象スポットはすでに取得済（または自宅・職場）です',
+                  });
+                  return;
+                }
+
+                setBatchStatus({
+                  loading: true,
+                  message: `Overpass APIで施設名を取得中 (0/${unresolved.length})...`,
+                });
+                try {
+                  const res = await onLookupSpots(
+                    unresolved.map((p) => ({
+                      key: p.id,
+                      lat: p.lat,
+                      lng: p.lng,
+                      semanticType: p.semanticType,
+                    })),
+                    false,
+                    (done, total) => {
+                      setBatchStatus({
+                        loading: true,
+                        message: `Overpass APIで施設名を取得中 (${done}/${total})...`,
+                      });
+                    }
+                  );
+                  setBatchStatus({
+                    loading: false,
+                    message: `${res.queriedCount}件中 ${res.foundCount}件の施設名を取得しました（端末にキャッシュ済）`,
+                  });
+                } catch (err) {
+                  setBatchStatus({
+                    loading: false,
+                    isError: true,
+                    message:
+                      err instanceof Error
+                        ? err.message
+                        : 'Overpass APIの取得に失敗しました',
+                  });
+                }
+              }}
+            >
+              {batchStatus.loading ? (
+                <Loader2 size={14} className="spin" aria-hidden="true" />
+              ) : (
+                <Sparkles size={14} aria-hidden="true" />
+              )}
+              上位スポットの施設名を取得（無料OSM）
+            </button>
+
+            <div style={{ fontSize: '0.71rem', color: 'var(--ink-muted)', lineHeight: 1.35 }}>
+              座標のみをOverpass APIへ送信（自宅・職場は自動除外・結果は端末にキャッシュ）
+            </div>
+
+            {batchStatus.message && (
+              <div className={`osm-status-note ${batchStatus.isError ? 'error' : ''}`}>
+                {batchStatus.message}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="spots-list">

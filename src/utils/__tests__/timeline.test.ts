@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { TRANSPORT_META } from '../../types/timeline';
 import {
   computeTimelineAnalytics,
   detectAllTrips,
   detectHomeBase,
 } from '../analytics';
 import { lookupOfflineArea, parseLatLng } from '../geo';
+import { isSafeToQueryOsm, pickBestOsmCandidate } from '../overpass';
 import { buildSampleTimelineJson } from '../sampleData';
 import { parseTimelineFiles } from '../timelineParser';
 
@@ -168,3 +170,57 @@ describe('timelineParser across all formats', () => {
     expect(y2024.trips.length).toBeGreaterThanOrEqual(3);
   });
 });
+
+describe('transport labels and Overpass POI lookup', () => {
+  it('uses concise Japanese labels for transport modes', () => {
+    expect(TRANSPORT_META.walk.label).toBe('徒歩');
+    expect(TRANSPORT_META.train.label).toBe('電車');
+    expect(TRANSPORT_META.car.label).toBe('車');
+    expect(TRANSPORT_META.ferry.label).toBe('フェリー');
+    expect(TRANSPORT_META.ferry.shortLabel).toBe('フェリー');
+  });
+
+  it('blocks home, work, and coordinates within 400m of homeBase from external queries', () => {
+    const homeBase = { lat: 35.6612, lng: 139.6982 };
+    expect(isSafeToQueryOsm({ key: '1', lat: 35.6612, lng: 139.6982, semanticType: 'home' }, homeBase)).toBe(false);
+    expect(isSafeToQueryOsm({ key: '2', lat: 35.6812, lng: 139.7654, semanticType: 'work' }, homeBase)).toBe(false);
+    // ~100m away from homeBase should still be excluded
+    expect(isSafeToQueryOsm({ key: '3', lat: 35.6620, lng: 139.6985, semanticType: 'other' }, homeBase)).toBe(false);
+    // Far away highway PA should be allowed
+    expect(isSafeToQueryOsm({ key: '4', lat: 35.4621, lng: 139.3865, semanticType: 'other' }, homeBase)).toBe(true);
+  });
+
+  it('prioritizes highway PA/SA facilities over motorways and toilets in Overpass results', () => {
+    const target = { lat: 35.4621, lng: 139.3865 };
+    const picked = pickBestOsmCandidate(target, [
+      {
+        type: 'way',
+        id: 1,
+        center: { lat: 35.4621, lon: 139.3865 },
+        tags: { highway: 'motorway', name: '東名高速道路' },
+      },
+      {
+        type: 'node',
+        id: 2,
+        lat: 35.4621,
+        lon: 139.3865,
+        tags: { amenity: 'toilets', name: 'トイレ' },
+      },
+      {
+        type: 'way',
+        id: 3,
+        center: { lat: 35.4632, lon: 139.3872 },
+        tags: { highway: 'services', name: 'Ebina SA', 'name:ja': '海老名サービスエリア（下り）' },
+      },
+      {
+        type: 'node',
+        id: 4,
+        lat: 35.4622,
+        lon: 139.3866,
+        tags: { shop: 'convenience', name: 'ファミリーマート' },
+      },
+    ]);
+    expect(picked).toBe('海老名サービスエリア（下り）');
+  });
+});
+
