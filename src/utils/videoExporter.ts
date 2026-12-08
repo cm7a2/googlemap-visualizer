@@ -257,22 +257,46 @@ export async function exportTrajectoryVideo({
     const [[minLng, minLat], [maxLng, maxLat]] = track.bounds;
     const maxHalfW = Math.max(0, cssW / 2 - 48);
     const maxHalfH = Math.max(0, cssH / 2 - 48);
-    map.fitBounds(
+    const exportPitch = 38;
+    const exportBearing = -8;
+    const exportPadding = {
+      top: Math.min(maxHalfH, cropTop + hudSafeTop),
+      bottom: Math.min(maxHalfH, cropTop + safeBottom),
+      left: Math.min(maxHalfW, cropLeft + safeSide),
+      right: Math.min(maxHalfW, cropLeft + safeSide),
+    };
+    const cam = map.cameraForBounds(
       [
         [minLng, minLat],
         [maxLng, maxLat],
       ],
       {
-        padding: {
-          top: Math.min(maxHalfH, cropTop + hudSafeTop),
-          bottom: Math.min(maxHalfH, cropTop + safeBottom),
-          left: Math.min(maxHalfW, cropLeft + safeSide),
-          right: Math.min(maxHalfW, cropLeft + safeSide),
-        },
-        maxZoom: 11.2,
-        duration: 0,
+        padding: exportPadding,
+        maxZoom: 11.0,
       }
     );
+    if (cam && cam.center) {
+      map.jumpTo({
+        center: cam.center,
+        zoom: Math.max(2, (cam.zoom ?? 6) - 0.25),
+        pitch: exportPitch,
+        bearing: exportBearing,
+      });
+    } else {
+      map.fitBounds(
+        [
+          [minLng, minLat],
+          [maxLng, maxLat],
+        ],
+        {
+          padding: exportPadding,
+          maxZoom: 11.0,
+          pitch: exportPitch,
+          bearing: exportBearing,
+          duration: 0,
+        }
+      );
+    }
 
     await waitForMapFrame(map, 550);
 

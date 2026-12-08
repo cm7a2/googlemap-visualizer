@@ -210,8 +210,9 @@ export function OutingMapView({
             visitCount: m.visitCount,
             outingCount: m.outingCount,
             dateRange: formatDateRangeJP(m.firstDate, m.lastDate),
-            radius: 6 + weight * 10,
+            radius: (m.isOvernight ? 7.2 : 6) + weight * 9.5,
             isSelected: m.code === selectedAreaCode,
+            isOvernight: m.isOvernight,
             isIntl: !m.isDomestic,
           },
           geometry: { type: 'Point', coordinates: [m.center.lng, m.center.lat] },
@@ -283,6 +284,9 @@ export function OutingMapView({
         style: buildBaseStyle(theme),
         center: [137.8, 36.2],
         zoom: 5.2,
+        pitch: 36,
+        bearing: -6,
+        maxPitch: 60,
         attributionControl: false,
       });
 
@@ -305,12 +309,16 @@ export function OutingMapView({
           onSelectAreaCode(String(p.code));
         }
 
+        const overnightBadge = p.isOvernight
+          ? `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:rgba(249,115,22,0.16);color:#ea580c;font-size:0.7rem;font-weight:700;vertical-align:middle;">宿泊あり</span>`
+          : '';
+
         popupRef.current?.remove();
         popupRef.current = new maplibregl.Popup({ offset: 14, closeButton: true })
           .setLngLat(coords)
           .setHTML(
             `<div class="ml-popup">
-              <div class="ml-popup-title">${escapeHtml(String(p.fullLabel ?? ''))}</div>
+              <div class="ml-popup-title">${escapeHtml(String(p.fullLabel ?? ''))}${overnightBadge}</div>
               <div class="ml-popup-metrics">
                 滞在 <strong>${escapeHtml(formatDurationMin(Number(p.durationMin ?? 0)))}</strong>
                 · おでかけ ${Number(p.outingCount ?? 1)}回（滞在 ${Number(p.visitCount ?? 0)}回）
@@ -491,11 +499,13 @@ export function OutingMapView({
             'case',
             ['get', 'isSelected'],
             '#f59e0b',
+            ['get', 'isOvernight'],
+            '#fb923c',
             ['get', 'isIntl'],
             '#38bdf8',
             isDark ? '#2dd4bf' : '#0f766e',
           ],
-          'circle-opacity': isDark ? 0.36 : 0.22,
+          'circle-opacity': isDark ? 0.42 : 0.26,
           'circle-blur': 0.55,
         },
       });
@@ -509,13 +519,20 @@ export function OutingMapView({
             'case',
             ['get', 'isSelected'],
             '#f59e0b',
+            ['get', 'isOvernight'],
+            '#f97316',
             ['get', 'isIntl'],
             '#0284c7',
             isDark ? '#14b8a6' : '#0f766e',
           ],
-          'circle-opacity': 0.95,
-          'circle-stroke-color': isDark ? '#0b1220' : '#ffffff',
-          'circle-stroke-width': 2,
+          'circle-opacity': 0.96,
+          'circle-stroke-color': [
+            'case',
+            ['get', 'isOvernight'],
+            '#ffffff',
+            isDark ? '#0b1220' : '#ffffff',
+          ],
+          'circle-stroke-width': ['case', ['get', 'isOvernight'], 2.2, 2],
         },
       });
     }
@@ -568,24 +585,92 @@ export function OutingMapView({
     showThresholdRing,
   ]);
 
+  const hasInitialFitRef = useRef(false);
+  const lastFitDataRef = useRef<{
+    outingAreas: OutingAreaSummary[];
+    trips: DetectedTrip[];
+    homeBase: HomeBaseInfo | null;
+  } | null>(null);
+
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || styleLoadedTick === 0) return;
+
+    const prev = lastFitDataRef.current;
+    const dataChanged =
+      !prev ||
+      prev.outingAreas !== outingAreas ||
+      prev.trips !== trips ||
+      prev.homeBase !== homeBase;
+    if (hasInitialFitRef.current && !dataChanged) {
+      return;
+    }
+    lastFitDataRef.current = { outingAreas, trips, homeBase };
 
     popupRef.current?.remove();
     const b = new maplibregl.LngLatBounds();
     for (const m of outingAreas) {
       b.extend([m.center.lng, m.center.lat]);
     }
-    if (homeBase && outingAreas.length > 0) {
+    for (const trip of trips.slice(0, 120)) {
+      b.extend([trip.center.lng, trip.center.lat]);
+      for (const act of trip.activities) {
+        if (act.start) b.extend([act.start.lng, act.start.lat]);
+        if (act.end) b.extend([act.end.lng, act.end.lat]);
+      }
+    }
+    if (homeBase && (outingAreas.length > 0 || trips.length > 0)) {
       b.extend([homeBase.lng, homeBase.lat]);
     }
+
+    const OVERVIEW_PITCH = 36;
+    const OVERVIEW_BEARING = -6;
+    const isFirstFit = !hasInitialFitRef.current;
+
     if (!b.isEmpty()) {
-      map.fitBounds(b, { padding: 52, maxZoom: 10.5, duration: 700 });
+      hasInitialFitRef.current = true;
+      const isNarrow = typeof window !== 'undefined' && window.innerWidth < 640;
+      const pad = isNarrow
+        ? { top: 48, bottom: 48, left: 32, right: 32 }
+        : { top: 56, bottom: 56, left: 56, right: 56 };
+
+      const cam = map.cameraForBounds(b, { padding: pad, maxZoom: 10.4 });
+      if (cam && cam.center) {
+        const target = {
+          center: cam.center,
+          zoom: Math.max(2.2, (cam.zoom ?? 5.5) - 0.22),
+          pitch: OVERVIEW_PITCH,
+          bearing: OVERVIEW_BEARING,
+        };
+        if (isFirstFit) {
+          map.jumpTo(target);
+        } else {
+          map.easeTo({ ...target, duration: 700 });
+        }
+      } else {
+        map.fitBounds(b, {
+          padding: pad,
+          maxZoom: 10.4,
+          pitch: OVERVIEW_PITCH,
+          bearing: OVERVIEW_BEARING,
+          duration: isFirstFit ? 0 : 700,
+        });
+      }
     } else if (homeBase) {
-      map.flyTo({ center: [homeBase.lng, homeBase.lat], zoom: 9.2, duration: 650 });
+      hasInitialFitRef.current = true;
+      const target = {
+        center: [homeBase.lng, homeBase.lat] as [number, number],
+        zoom: 9.0,
+        pitch: OVERVIEW_PITCH,
+        bearing: OVERVIEW_BEARING,
+      };
+      if (isFirstFit) {
+        map.jumpTo(target);
+      } else {
+        map.flyTo({ ...target, duration: 650 });
+      }
     }
-  }, [outingAreas, homeBase]);
+  }, [outingAreas, trips, homeBase, styleLoadedTick]);
 
   return (
     <section className="map-stage outing-map-stage" aria-label="おでかけ全体マップ">
@@ -676,7 +761,37 @@ export function OutingMapView({
       </div>
 
       <div className="spot-detail-bar" style={{ fontSize: '0.75rem', color: 'var(--ink-muted)' }}>
-        <span>おでかけカードを選ぶか「{periodPlayLabel}」を押すと、全画面で光る軌跡を再生＆動画保存できます</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span
+              style={{
+                width: 9,
+                height: 9,
+                borderRadius: '50%',
+                background: '#f97316',
+                border: '1.5px solid #ffffff',
+                boxShadow: '0 0 0 1px rgba(249, 115, 22, 0.45)',
+                display: 'inline-block',
+              }}
+            />
+            宿泊あり
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span
+              style={{
+                width: 9,
+                height: 9,
+                borderRadius: '50%',
+                background: '#14b8a6',
+                border: '1.5px solid #ffffff',
+                boxShadow: '0 0 0 1px rgba(20, 184, 166, 0.45)',
+                display: 'inline-block',
+              }}
+            />
+            日帰り滞在
+          </span>
+          <span>カード選択で光る軌跡を全画面再生</span>
+        </span>
         <span>地図: OpenStreetMap / 行政区域: 国土数値情報</span>
       </div>
     </section>

@@ -421,6 +421,11 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(trips[0].endDate).toBe('2026-07-04');
     expect(trips[0].nights).toBe(3);
     expect(trips[0].days).toBe(4);
+    // Both midnight-crossing municipalities (Tomakomai & Aomori) must be flagged as overnight stays
+    expect(trips[0].municipalities.every((m) => m.isOvernight)).toBe(true);
+    const endFrame = sampleCinemaFrame(track, 1);
+    expect(endFrame.stopStates.length).toBeGreaterThanOrEqual(2);
+    expect(endFrame.stopStates.every((s) => s.isOvernight)).toBe(true);
 
     // 5. Single overnight stay in Karuizawa (2025-05-03 11:00 -> 2025-05-04 14:30) must be 1泊2日 and titled 長野旅行!
     const sample = buildSampleTimelineJson();
@@ -433,6 +438,7 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(karuizawa!.nights).toBe(1);
     expect(karuizawa!.days).toBe(2);
     expect(karuizawa!.title).toBe('長野旅行');
+    expect(karuizawa!.municipalities.some((m) => m.isOvernight)).toBe(true);
 
     // Hokkaido (2024-08-12 -> 2024-08-15) must be 3泊4日 and titled 北海道旅行!
     const hokkaido = sampleTrips.find((t) => t.startDate === '2024-08-12');
@@ -441,6 +447,7 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(hokkaido!.nights).toBe(3);
     expect(hokkaido!.days).toBe(4);
     expect(hokkaido!.title).toBe('北海道旅行');
+    expect(hokkaido!.municipalities.some((m) => m.isOvernight)).toBe(true);
   });
 
   it('auto-detects untagged weekday workplaces and excludes both office and nearby weekday lunches from outings', () => {
@@ -508,6 +515,7 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(trips10).toHaveLength(1);
     expect(trips10[0].startDate).toBe('2026-06-06');
     expect(trips10[0].title).toContain('鎌倉市');
+    expect(trips10[0].municipalities[0].isOvernight).toBe(false);
 
     // Manual area exclusion removes Kamakura too when selected
     const kamakuraCode = trips10[0].municipalities[0].code;

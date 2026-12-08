@@ -810,6 +810,7 @@ export function detectAllTrips(
         fullLabel: string;
         country: string;
         isDomestic: boolean;
+        isOvernight: boolean;
         durationMin: number;
         sortWeight: number;
         visitCount: number;
@@ -833,10 +834,12 @@ export function detectAllTrips(
       const key = area.code;
       const existing = muniMap.get(key);
       const weight = Math.max(v.durationMin, 15);
+      const visitIsOvernight = Boolean(v.endLocalDate && v.endLocalDate > v.localDate);
       if (existing) {
         existing.durationMin += v.durationMin;
         existing.sortWeight += weight;
         existing.visitCount += 1;
+        if (visitIsOvernight) existing.isOvernight = true;
         existing.latSum += v.lat * weight;
         existing.lngSum += v.lng * weight;
         existing.wSum += weight;
@@ -848,6 +851,7 @@ export function detectAllTrips(
           fullLabel: area.fullLabel,
           country: area.country,
           isDomestic: area.isDomestic,
+          isOvernight: visitIsOvernight,
           durationMin: v.durationMin,
           sortWeight: weight,
           visitCount: 1,
@@ -868,6 +872,7 @@ export function detectAllTrips(
       fullLabel: m.fullLabel,
       country: m.country,
       isDomestic: m.isDomestic,
+      isOvernight: m.isOvernight,
       durationMin: m.durationMin,
       visitCount: m.visitCount,
       center: {
@@ -1029,6 +1034,7 @@ export function aggregateOutingAreas(trips: DetectedTrip[]): {
     {
       info: TripMunicipalitySummary;
       outingIds: Set<string>;
+      isOvernight: boolean;
       durationMin: number;
       visitCount: number;
       firstDate: string;
@@ -1057,6 +1063,7 @@ export function aggregateOutingAreas(trips: DetectedTrip[]): {
       const existingM = muniMap.get(m.code);
       if (existingM) {
         existingM.outingIds.add(trip.id);
+        existingM.isOvernight = existingM.isOvernight || m.isOvernight;
         existingM.durationMin += m.durationMin;
         existingM.visitCount += m.visitCount;
         if (trip.startDate < existingM.firstDate) existingM.firstDate = trip.startDate;
@@ -1068,6 +1075,7 @@ export function aggregateOutingAreas(trips: DetectedTrip[]): {
         muniMap.set(m.code, {
           info: m,
           outingIds: new Set([trip.id]),
+          isOvernight: m.isOvernight,
           durationMin: m.durationMin,
           visitCount: m.visitCount,
           firstDate: trip.startDate,
@@ -1100,6 +1108,7 @@ export function aggregateOutingAreas(trips: DetectedTrip[]): {
   const municipalities: OutingAreaSummary[] = Array.from(muniMap.values())
     .map((m) => ({
       ...m.info,
+      isOvernight: m.isOvernight,
       durationMin: m.durationMin,
       visitCount: m.visitCount,
       outingCount: m.outingIds.size,

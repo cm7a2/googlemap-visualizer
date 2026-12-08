@@ -35,6 +35,7 @@ export interface TrackStop {
   visitCount: number;
   center: LatLng;
   isDomestic: boolean;
+  isOvernight: boolean;
   reachProgress: number; // 0..1 along the track
 }
 
@@ -59,6 +60,8 @@ export interface CinemaStopState {
   shortLabel: string;
   center: LatLng;
   isDomestic: boolean;
+  isOvernight: boolean;
+  durationMin: number;
   reached: boolean;
   rippleProgress: number; // 0..1 right after arrival, >1 once settled
 }
@@ -737,6 +740,7 @@ function finalizeTrack(
       visitCount: m.visitCount,
       center: m.center,
       isDomestic: m.isDomestic,
+      isOvernight: m.isOvernight,
       reachProgress: totalLengthKm > 0 ? Math.min(1, Math.max(0, bestCumKm / totalLengthKm)) : 0.5,
     };
   });
@@ -806,6 +810,7 @@ export function buildPeriodOutingTrack(
       if (existing) {
         existing.durationMin += m.durationMin;
         existing.visitCount += m.visitCount;
+        existing.isOvernight = existing.isOvernight || m.isOvernight;
       } else {
         muniMap.set(m.code, { ...m });
       }
@@ -985,6 +990,8 @@ export function sampleCinemaFrame(
       shortLabel: stop.shortLabel,
       center: stop.center,
       isDomestic: stop.isDomestic,
+      isOvernight: stop.isOvernight,
+      durationMin: stop.durationMin,
       reached,
       rippleProgress,
     };

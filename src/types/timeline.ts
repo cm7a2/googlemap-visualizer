@@ -199,6 +199,7 @@ export interface TripMunicipalitySummary {
   fullLabel: string;
   country: string;
   isDomestic: boolean;
+  isOvernight: boolean;
   durationMin: number;
   visitCount: number;
   center: LatLng;

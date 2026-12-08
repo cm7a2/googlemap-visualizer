@@ -296,16 +296,23 @@ export function TrajectoryCinemaModal({
     [track, homeBase]
   );
 
-  // Initialize fullscreen MapLibre GL map (with preserveDrawingBuffer for Instagram video export)
+  // Initialize fullscreen MapLibre GL map (oblique bird's-eye angle + preserveDrawingBuffer for video export)
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
 
     styleReadyRef.current = false;
+    let hasFittedOnce = false;
+    const CINEMA_PITCH = 42;
+    const CINEMA_BEARING = -8;
+
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
       style: buildCinemaBaseStyle(themeRef.current),
       center: [137.8, 36.2],
       zoom: 5.2,
+      pitch: CINEMA_PITCH,
+      bearing: CINEMA_BEARING,
+      maxPitch: 60,
       attributionControl: false,
       canvasContextAttributes: {
         preserveDrawingBuffer: true,
@@ -313,21 +320,40 @@ export function TrajectoryCinemaModal({
       },
     });
 
-    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+    map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'bottom-right');
 
     const fitTrackCamera = () => {
       const [[minLng, minLat], [maxLng, maxLat]] = track.bounds;
       const b = new maplibregl.LngLatBounds([minLng, minLat], [maxLng, maxLat]);
-      if (!b.isEmpty()) {
-        const isNarrow = window.innerWidth < 640;
+      if (b.isEmpty()) return;
+
+      const isNarrow = window.innerWidth < 640;
+      const padding = {
+        top: isNarrow ? 182 : 132,
+        bottom: isNarrow ? 132 : 120,
+        left: isNarrow ? 44 : 112,
+        right: isNarrow ? 44 : 96,
+      };
+      const cam = map.cameraForBounds(b, {
+        padding,
+        maxZoom: 11.2,
+      });
+
+      if (cam && cam.center) {
+        // Gentle zoom margin so oblique perspective foreshortening & radial leader callouts stay cleanly inside viewport
+        const adjustedZoom = Math.max(2, (cam.zoom ?? 6) - (isNarrow ? 0.32 : 0.22));
+        map.jumpTo({
+          center: cam.center,
+          zoom: adjustedZoom,
+          pitch: CINEMA_PITCH,
+          bearing: CINEMA_BEARING,
+        });
+      } else {
         map.fitBounds(b, {
-          padding: {
-            top: isNarrow ? 170 : 120,
-            bottom: isNarrow ? 115 : 108,
-            left: isNarrow ? 34 : 96,
-            right: isNarrow ? 34 : 72,
-          },
-          maxZoom: 11.4,
+          padding,
+          maxZoom: 11.0,
+          pitch: CINEMA_PITCH,
+          bearing: CINEMA_BEARING,
           duration: 0,
         });
       }
@@ -335,11 +361,18 @@ export function TrajectoryCinemaModal({
 
     map.on('style.load', () => {
       styleReadyRef.current = true;
+      if (!hasFittedOnce) {
+        hasFittedOnce = true;
+        fitTrackCamera();
+      }
       setStyleLoadedTick((n) => n + 1);
     });
 
     map.on('load', () => {
-      fitTrackCamera();
+      if (!hasFittedOnce) {
+        hasFittedOnce = true;
+        fitTrackCamera();
+      }
       renderOverlayFrame(progressRef.current, performance.now(), true);
     });
 
@@ -592,6 +625,45 @@ export function TrajectoryCinemaModal({
               <span className="cinema-hud-outing-chip">{hudOutingTitle}</span>
             )}
           </div>
+
+          {track.stops.some((s) => s.isOvernight) && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                marginTop: 6,
+                fontSize: '0.68rem',
+                color: '#cbd5e1',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    background: '#f97316',
+                    boxShadow: '0 0 6px rgba(249, 115, 22, 0.75)',
+                    display: 'inline-block',
+                  }}
+                />
+                宿泊
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    background: '#2dd4bf',
+                    display: 'inline-block',
+                  }}
+                />
+                日帰り滞在
+              </span>
+            </div>
+          )}
         </div>
 
         {/* TOP-RIGHT CONTROLS: Theme, Instagram Video Download, Close */}
