@@ -570,4 +570,72 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
       expect(end[i].box).toEqual(early[i].box);
     }
   });
+
+  it('flags overnight stays only when crossing midnight with >= 9 hours at the location', () => {
+    const entries = [
+      {
+        startTime: '2026-09-01T00:00:00+09:00',
+        endTime: '2026-09-01T07:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.6612,139.6982' },
+        },
+      },
+      // 1. Long daytime-only stay (10h, same day) in 神奈川県 鎌倉市 -> NOT overnight
+      {
+        startTime: '2026-09-01T09:00:00+09:00',
+        endTime: '2026-09-01T19:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeLocation: 'geo:35.3193,139.5501' },
+        },
+      },
+      // 2. Short midnight-crossing stop (6h: 22:00 -> 04:00) in 静岡県 熱海市 -> NOT overnight (< 9h!)
+      {
+        startTime: '2026-09-01T22:00:00+09:00',
+        endTime: '2026-09-02T04:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeLocation: 'geo:35.0963,139.0717' },
+        },
+      },
+      // 3. Genuine overnight hotel stay split at midnight (22:00 -> 23:59 + 00:00 -> 08:00 = 10h) in 静岡県 伊東市 -> OVERNIGHT!
+      {
+        startTime: '2026-09-02T22:00:00+09:00',
+        endTime: '2026-09-02T23:59:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeID: 'ChIJ_ito_hotel', placeLocation: 'geo:34.9672,139.1008' },
+        },
+      },
+      {
+        startTime: '2026-09-03T00:00:00+09:00',
+        endTime: '2026-09-03T08:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeID: 'ChIJ_ito_hotel', placeLocation: 'geo:34.9672,139.1008' },
+        },
+      },
+      // 4. Single 9.5h midnight-crossing stay (21:30 -> 07:00) in 静岡県 下田市 -> OVERNIGHT!
+      {
+        startTime: '2026-09-03T21:30:00+09:00',
+        endTime: '2026-09-04T07:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeLocation: 'geo:34.6793,138.9453' },
+        },
+      },
+    ];
+
+    const parsed = parseTimelineFiles([{ name: 'overnight9h.json', data: entries }]);
+    const home = detectHomeBase(parsed);
+    const trips = detectAllTrips(parsed, home, 30, {});
+    expect(trips).toHaveLength(1);
+
+    const byMuni = new Map(trips[0].municipalities.map((m) => [m.municipality, m]));
+    expect(byMuni.get('鎌倉市')?.isOvernight).toBe(false);
+    expect(byMuni.get('熱海市')?.isOvernight).toBe(false);
+    expect(byMuni.get('伊東市')?.isOvernight).toBe(true);
+    expect(byMuni.get('下田市')?.isOvernight).toBe(true);
+  });
 });

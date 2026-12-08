@@ -801,6 +801,8 @@ export function detectAllTrips(
     const nights = Math.max(0, days - 1);
 
     // Group outing visits strictly by 都道府県 + 市区町村
+    // 宿泊判定: 日付を跨いで 9時間（540分）以上滞在した場所（同一地点での0時分割記録も連続滞在として合算）
+    const MIN_OVERNIGHT_STAY_MIN = 9 * 60;
     const muniMap = new Map<
       string,
       {
@@ -822,6 +824,13 @@ export function detectAllTrips(
     const prefSet = new Set<string>();
     const countrySet = new Set<string>();
 
+    let runMuniCode = '';
+    let runStartDate = '';
+    let runEndDate = '';
+    let runEndMs = 0;
+    let runDurationMin = 0;
+    let runLastVisit: VisitRecord | null = null;
+
     for (const v of visits) {
       const area = lookupMunicipality(v.lat, v.lng);
       if (area.isDomestic) {
@@ -834,7 +843,33 @@ export function detectAllTrips(
       const key = area.code;
       const existing = muniMap.get(key);
       const weight = Math.max(v.durationMin, 15);
-      const visitIsOvernight = Boolean(v.endLocalDate && v.endLocalDate > v.localDate);
+      const vEndDate = v.endLocalDate || v.localDate;
+
+      const isSameSpotContinuation =
+        runLastVisit !== null &&
+        runMuniCode === key &&
+        v.startMs - runEndMs <= 45 * 60_000 &&
+        ((v.placeId && runLastVisit.placeId && v.placeId === runLastVisit.placeId) ||
+          haversineKm(runLastVisit, v) <= 0.35);
+
+      if (isSameSpotContinuation) {
+        runEndMs = Math.max(runEndMs, v.endMs);
+        if (vEndDate > runEndDate) runEndDate = vEndDate;
+        runDurationMin += v.durationMin;
+        runLastVisit = v;
+      } else {
+        runMuniCode = key;
+        runStartDate = v.localDate;
+        runEndDate = vEndDate;
+        runEndMs = v.endMs;
+        runDurationMin = v.durationMin;
+        runLastVisit = v;
+      }
+
+      const visitIsOvernight =
+        (vEndDate > v.localDate && v.durationMin >= MIN_OVERNIGHT_STAY_MIN) ||
+        (runEndDate > runStartDate && runDurationMin >= MIN_OVERNIGHT_STAY_MIN);
+
       if (existing) {
         existing.durationMin += v.durationMin;
         existing.sortWeight += weight;
