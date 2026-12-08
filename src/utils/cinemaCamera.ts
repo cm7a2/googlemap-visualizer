@@ -20,7 +20,11 @@ export interface CinemaCameraPlan {
     mx: number;
     my: number;
     zoom: number;
+    rawMx: number;
+    rawMy: number;
   }>;
+  viewportWidth: number;
+  viewportHeight: number;
   followPitch: number;
   followBearing: number;
 }
@@ -31,11 +35,11 @@ function smootherstep(t: number): number {
 }
 
 // Web Mercator projection helpers so camera interpolation moves linearly in screen pixels
-function lngToMercatorX(lng: number): number {
+export function lngToMercatorX(lng: number): number {
   return (lng + 180) / 360;
 }
 
-function latToMercatorY(lat: number): number {
+export function latToMercatorY(lat: number): number {
   const clamped = Math.max(-85, Math.min(85, lat));
   const rad = (clamped * Math.PI) / 180;
   return (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2;
@@ -87,7 +91,6 @@ function sampleTrackPointFast(
     return { lng: 137.8, lat: 36.2, isFlight: false };
   }
 
-  // Binary search leg containing targetKm
   let lo = 0;
   let hi = legs.length - 1;
   while (lo < hi) {
@@ -101,7 +104,6 @@ function sampleTrackPointFast(
   const leg = legs[lo];
   const localKm = Math.max(0, Math.min(leg.legLengthKm, targetKm - leg.startCumKm));
 
-  // Binary search segment inside leg
   const cum = leg.cumLengths;
   let sLo = 0;
   let sHi = cum.length - 1;
@@ -151,30 +153,54 @@ function gaussianSmoothSeries(values: number[], sigma: number): number[] {
 }
 
 /**
- * Pre-computes a zero-phase Gaussian-smoothed cinema camera trajectory so the camera:
- * 1. Starts cleanly on the full overview (all visited municipalities visible)
- * 2. Glides smoothly into a gentle aerial zoom that tracks the moving light beam
- *    WITHOUT jerky snapping or whipping on corners (symmetric look-back/look-ahead smoothing)
- * 3. Pulls smoothly back out to the full overview upon arrival.
+ * Computes the maximum MapLibre zoom level (world = 512 * 2^z CSS px) at which a point
+ * displaced by `(dx, dy)` in Web Mercator stays comfortably inside the viewport safe zone,
+ * accounting for oblique bird's-eye perspective foreshortening and HUD/dock margins.
+ */
+function maxSafeZoomForDelta(
+  dx: number,
+  dy: number,
+  viewportWidth: number,
+  viewportHeight: number
+): number {
+  const safeHalfW = Math.max(80, viewportWidth * 0.34);
+  // Extra vertical safety margin accounts for top-left HUD, bottom playback dock, and ~44deg oblique pitch foreshortening
+  const safeHalfH = Math.max(90, viewportHeight * 0.25) * 0.72;
+
+  const zoomX = dx > 1e-7 ? Math.log2(safeHalfW / (512 * dx)) : 14;
+  const zoomY = dy > 1e-7 ? Math.log2(safeHalfH / (512 * dy)) : 14;
+  return Math.min(zoomX, zoomY);
+}
+
+/**
+ * Pre-computes a zero-phase Gaussian-smoothed cinema camera trajectory with a mathematical
+ * safe-frame zoom envelope so:
+ * 1. Opening starts cleanly on the full overview (all visited municipalities visible)
+ * 2. Follow phase glides smoothly without corner jitter AND dynamically pulls back zoom
+ *    ahead of fast jumps so the moving beam AND its destination NEVER clip off-screen
+ * 3. Closing pulls smoothly back out to the full overview upon arrival.
  */
 export function buildCinemaCameraPlan(
   track: AnimatedOutingTrack,
-  overview: CameraPose
+  overview: CameraPose,
+  viewport: { width: number; height: number } = { width: 420, height: 740 }
 ): CinemaCameraPlan {
   const N = 220;
   const rawMx = new Array<number>(N);
   const rawMy = new Array<number>(N);
   const rawZoom = new Array<number>(N);
 
-  // Target zoom boost during follow: larger boost for wide full-year/long trips, subtle boost for already-close local outings
-  const zoomHeadroom = Math.max(0.45, Math.min(2.35, (10.4 - overview.zoom) * 0.52));
+  const vw = Math.max(240, viewport.width);
+  const vh = Math.max(320, viewport.height);
+
+  // Target zoom boost during follow: larger boost for wide full-year/long trips, subtle boost for local outings
+  const zoomHeadroom = Math.max(0.45, Math.min(2.3, (10.4 - overview.zoom) * 0.52));
   const maxFollowZoom = Math.min(10.8, overview.zoom + zoomHeadroom);
-  const flightFollowZoom = Math.min(maxFollowZoom, overview.zoom + Math.min(0.85, zoomHeadroom * 0.45));
+  const flightFollowZoom = Math.min(maxFollowZoom, overview.zoom + Math.min(0.85, zoomHeadroom * 0.42));
 
   const overviewMx = lngToMercatorX(overview.lng);
   const overviewMy = latToMercatorY(overview.lat);
 
-  // Sample raw path points + adaptive zoom
   for (let i = 0; i < N; i++) {
     const p = i / (N - 1);
     const pt = sampleTrackPointFast(track, p);
@@ -183,41 +209,79 @@ export function buildCinemaCameraPlan(
     rawZoom[i] = pt.isFlight ? flightFollowZoom : maxFollowZoom;
   }
 
-  // Also gently ease zoom back when instantaneous Mercator velocity is very high (fast inter-city jumps)
-  for (let i = 0; i < N; i++) {
-    const prevIdx = Math.max(0, i - 4);
-    const nextIdx = Math.min(N - 1, i + 4);
-    const vel = Math.hypot(rawMx[nextIdx] - rawMx[prevIdx], rawMy[nextIdx] - rawMy[prevIdx]);
-    // Large rapid travel across Japan -> soften zoom so motion feels like a smooth aerial pan
-    if (vel > 0.008) {
-      const tSlow = Math.min(1, (vel - 0.008) / 0.03);
-      rawZoom[i] = rawZoom[i] * (1 - tSlow) + flightFollowZoom * tSlow;
-    }
-  }
-
-  // Heavy zero-phase Gaussian smoothing eliminates all corner twitching & keeps orb naturally inside central safe zone
-  const posSigma = track.isPeriodTrack ? 14 : 11;
-  const zoomSigma = track.isPeriodTrack ? 18 : 14;
+  // Zero-phase Gaussian smoothing eliminates corner twitching while keeping camera closer to the orb
+  const posSigma = track.isPeriodTrack ? 8.5 : 7.0;
   const smoothMx = gaussianSmoothSeries(rawMx, posSigma);
   const smoothMy = gaussianSmoothSeries(rawMy, posSigma);
-  const smoothZoom = gaussianSmoothSeries(rawZoom, zoomSigma);
 
-  // Subtle overview gravity (8%) keeps wide framing balanced without rigidly pinning the orb to dead center
-  const overviewPull = 0.08;
-  const samples = new Array<{ mx: number; my: number; zoom: number }>(N);
+  // Slight overview gravity (3%) keeps wide balance without dragging destinations out of frame
+  const overviewPull = 0.03;
+  const camMx = new Array<number>(N);
+  const camMy = new Array<number>(N);
+  for (let i = 0; i < N; i++) {
+    camMx[i] = smoothMx[i] * (1 - overviewPull) + overviewMx * overviewPull;
+    camMy[i] = smoothMy[i] * (1 - overviewPull) + overviewMy * overviewPull;
+  }
+
+  // Safe-frame zoom envelope: guarantee BOTH current orb AND upcoming destination (look-ahead window)
+  // stay strictly inside the viewport safe zone at every single sample!
+  const lookAheadSteps = track.isPeriodTrack ? 5 : 6;
+  const lookBackSteps = 2;
+  const strictSafeZoom = new Array<number>(N);
+  for (let i = 0; i < N; i++) {
+    let maxDx = 0;
+    let maxDy = 0;
+    const jStart = Math.max(0, i - lookBackSteps);
+    const jEnd = Math.min(N - 1, i + lookAheadSteps);
+    for (let j = jStart; j <= jEnd; j++) {
+      const dx = Math.abs(rawMx[j] - camMx[i]);
+      const dy = Math.abs(rawMy[j] - camMy[i]);
+      if (dx > maxDx) maxDx = dx;
+      if (dy > maxDy) maxDy = dy;
+    }
+    const safeZ = maxSafeZoomForDelta(maxDx, maxDy, vw, vh);
+    strictSafeZoom[i] = Math.max(overview.zoom, Math.min(rawZoom[i], safeZ));
+  }
+
+  // Pre-anticipate zoom pullouts smoothly using a rolling minimum + Gaussian smooth,
+  // then enforce `Math.min(smoothed, strictSafeZoom)` so it NEVER clips even at peak speed!
+  const envRadius = 6;
+  const preEnvelope = new Array<number>(N);
+  for (let i = 0; i < N; i++) {
+    let minZ = strictSafeZoom[i];
+    const lo = Math.max(0, i - envRadius);
+    const hi = Math.min(N - 1, i + envRadius);
+    for (let j = lo; j <= hi; j++) {
+      if (strictSafeZoom[j] < minZ) minZ = strictSafeZoom[j];
+    }
+    preEnvelope[i] = minZ;
+  }
+
+  const smoothZoom = gaussianSmoothSeries(preEnvelope, 10);
+  const samples = new Array<{
+    mx: number;
+    my: number;
+    zoom: number;
+    rawMx: number;
+    rawMy: number;
+  }>(N);
   for (let i = 0; i < N; i++) {
     samples[i] = {
-      mx: smoothMx[i] * (1 - overviewPull) + overviewMx * overviewPull,
-      my: smoothMy[i] * (1 - overviewPull) + overviewMy * overviewPull,
-      zoom: smoothZoom[i],
+      mx: camMx[i],
+      my: camMy[i],
+      zoom: Math.max(overview.zoom, Math.min(smoothZoom[i], strictSafeZoom[i])),
+      rawMx: rawMx[i],
+      rawMy: rawMy[i],
     };
   }
 
   return {
     overview,
     samples,
-    followPitch: Math.min(48, overview.pitch + 7),
-    followBearing: overview.bearing - 3,
+    viewportWidth: vw,
+    viewportHeight: vh,
+    followPitch: Math.min(46, overview.pitch + 6),
+    followBearing: overview.bearing - 2,
   };
 }
 
@@ -259,7 +323,6 @@ export function sampleCinemaCamera(
     };
   }
 
-  // Linearly interpolate the pre-smoothed Mercator camera curve
   const idxF = routeProgress * (plan.samples.length - 1);
   const i0 = Math.floor(idxF);
   const i1 = Math.min(plan.samples.length - 1, i0 + 1);
@@ -270,18 +333,30 @@ export function sampleCinemaCamera(
   const followMx = s0.mx + (s1.mx - s0.mx) * f;
   const followMy = s0.my + (s1.my - s0.my) * f;
   const followZoom = s0.zoom + (s1.zoom - s0.zoom) * f;
+  const orbMx = s0.rawMx + (s1.rawMx - s0.rawMx) * f;
+  const orbMy = s0.rawMy + (s1.rawMy - s0.rawMy) * f;
 
   const ovMx = lngToMercatorX(plan.overview.lng);
   const ovMy = latToMercatorY(plan.overview.lat);
 
   const mx = ovMx + (followMx - ovMx) * followWeight;
   const my = ovMy + (followMy - ovMy) * followWeight;
+  let zoom = plan.overview.zoom + (followZoom - plan.overview.zoom) * followWeight;
+
+  // Final safety guard during opening/closing blend transitions too so the orb NEVER clips off-screen
+  const blendSafeZ = maxSafeZoomForDelta(
+    Math.abs(orbMx - mx),
+    Math.abs(orbMy - my),
+    plan.viewportWidth,
+    plan.viewportHeight
+  );
+  zoom = Math.max(plan.overview.zoom, Math.min(zoom, blendSafeZ));
 
   return {
     pose: {
       lng: mercatorXToLng(mx),
       lat: mercatorYToLat(my),
-      zoom: plan.overview.zoom + (followZoom - plan.overview.zoom) * followWeight,
+      zoom,
       pitch: plan.overview.pitch + (plan.followPitch - plan.overview.pitch) * followWeight,
       bearing: plan.overview.bearing + (plan.followBearing - plan.overview.bearing) * followWeight,
     },

@@ -8,7 +8,12 @@ import {
   detectHomeBase,
   detectWorkBases,
 } from '../analytics';
-import { buildCinemaCameraPlan, sampleCinemaCamera } from '../cinemaCamera';
+import {
+  buildCinemaCameraPlan,
+  latToMercatorY,
+  lngToMercatorX,
+  sampleCinemaCamera,
+} from '../cinemaCamera';
 import { computeStableCalloutPlacements } from '../cinemaCanvasRenderer';
 import { parseLatLng } from '../geo';
 import { getMunicipalityBounds, lookupMunicipality } from '../municipalityLookup';
@@ -665,8 +670,10 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(midFrame.tailCoords.length).toBeLessThanOrEqual(28);
     expect(midFrame.tailCoords.length).toBeGreaterThanOrEqual(2);
 
-    const overview = { lng: 136.5, lat: 34.5, zoom: 5.0, pitch: 38, bearing: -6 };
-    const plan = buildCinemaCameraPlan(yearTrack, overview);
+    const overview = { lng: 136.5, lat: 34.5, zoom: 4.5, pitch: 38, bearing: -6 };
+    const vw = 375;
+    const vh = 667;
+    const plan = buildCinemaCameraPlan(yearTrack, overview, { width: vw, height: vh });
 
     // Phase 1: Opening shows exact full overview
     const start = sampleCinemaCamera(plan, 0);
@@ -677,14 +684,24 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     // Phase 2: Mid-journey smoothly zooms in to follow the moving beam
     const mid = sampleCinemaCamera(plan, 0.48);
     expect(mid.phase).toBe('follow');
-    expect(mid.pose.zoom).toBeGreaterThan(overview.zoom + 0.5);
+    expect(mid.pose.zoom).toBeGreaterThan(overview.zoom + 0.3);
 
-    // Smoothness check: adjacent 1% timeline steps must never whip/jump sharply in zoom
+    // Smoothness + Zero-Clip containment check on a narrow 375x667 portrait smartphone across all 101 steps!
     let maxZoomStep = 0;
-    for (let k = 1; k <= 100; k++) {
-      const a = sampleCinemaCamera(plan, (k - 1) / 100);
-      const b = sampleCinemaCamera(plan, k / 100);
-      maxZoomStep = Math.max(maxZoomStep, Math.abs(b.pose.zoom - a.pose.zoom));
+    for (let k = 0; k <= 100; k++) {
+      const sampleCam = sampleCinemaCamera(plan, k / 100);
+      if (k > 0) {
+        const prevCam = sampleCinemaCamera(plan, (k - 1) / 100);
+        maxZoomStep = Math.max(maxZoomStep, Math.abs(sampleCam.pose.zoom - prevCam.pose.zoom));
+      }
+
+      const f = sampleCinemaFrame(yearTrack, sampleCam.routeProgress);
+      const worldPx = 512 * Math.pow(2, sampleCam.pose.zoom);
+      const dxPx = Math.abs(lngToMercatorX(f.headPoint[0]) - lngToMercatorX(sampleCam.pose.lng)) * worldPx;
+      const dyPx = Math.abs(latToMercatorY(f.headPoint[1]) - latToMercatorY(sampleCam.pose.lat)) * worldPx;
+      // Moving head orb must ALWAYS remain comfortably inside the 375x667 viewport!
+      expect(dxPx).toBeLessThan(vw * 0.46);
+      expect(dyPx).toBeLessThan(vh * 0.44);
     }
     expect(maxZoomStep).toBeLessThan(0.5);
 
@@ -693,5 +710,27 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(end.phase).toBe('closing');
     expect(end.routeProgress).toBe(1);
     expect(end.pose).toEqual(overview);
+
+    // Every pin in a dense 20-stop cluster on a 375x667 screen must receive a callout label (zero nameless pins!)
+    const denseStops = Array.from({ length: 20 }, (_, i) => ({
+      stop: {
+        code: `muni-${i}`,
+        shortLabel: `市区町村${i + 1}`,
+        isOvernight: i % 5 === 0,
+        durationMin: 60 + i * 25,
+      },
+      pt: {
+        x: 120 + (i % 5) * 32,
+        y: 230 + Math.floor(i / 5) * 36,
+      },
+    }));
+    const densePlacements = computeStableCalloutPlacements({
+      stops: denseStops,
+      width: vw,
+      height: vh,
+      scaleFactor: 1,
+      measureTextWidth: (label) => label.length * 10,
+    });
+    expect(densePlacements).toHaveLength(20);
   });
 });

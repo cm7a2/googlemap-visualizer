@@ -74,10 +74,17 @@ function rectsOverlap(a: CalloutBox, b: CalloutBox, gap: number): boolean {
   );
 }
 
+function overlapArea(a: CalloutBox, b: CalloutBox): number {
+  const ox = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const oy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  return ox * oy;
+}
+
 /**
  * Solves non-overlapping radial callout positions across ALL viewport stops up front
  * (ignoring animation `reached` state) so every label stays 100% locked in place
- * throughout playback without jumping when new stops arrive.
+ * throughout playback without jumping when new stops arrive — and guarantees every pin
+ * receives a label (using minimum-overlap fallback in ultra-dense clusters).
  */
 export function computeStableCalloutPlacements<
   TStop extends {
@@ -111,7 +118,7 @@ export function computeStableCalloutPlacements<
         b.stop.durationMin - a.stop.durationMin ||
         a.stop.code.localeCompare(b.stop.code)
     )
-    .slice(0, 14);
+    .slice(0, 36);
 
   if (visibleStops.length === 0) return [];
 
@@ -124,9 +131,9 @@ export function computeStableCalloutPlacements<
   cx /= visibleStops.length;
   cy /= visibleStops.length;
 
-  const edgePadX = 10 * s;
-  const edgePadTop = 12 * s;
-  const edgePadBottom = Math.min(height * 0.2, 84 * s);
+  const edgePadX = 8 * s;
+  const edgePadTop = 10 * s;
+  const edgePadBottom = Math.min(height * 0.2, 82 * s);
   const hudAvoid: CalloutBox = {
     x: 0,
     y: 0,
@@ -140,17 +147,12 @@ export function computeStableCalloutPlacements<
     h: 54 * s,
   };
 
-  const radii = [28 * s, 50 * s, 76 * s, 104 * s, 134 * s];
-  const baseAngles = [
-    -Math.PI / 4, // NE
-    (-3 * Math.PI) / 4, // NW
-    Math.PI / 4, // SE
-    (3 * Math.PI) / 4, // SW
-    0, // E
-    Math.PI, // W
-    -Math.PI / 2, // N
-    Math.PI / 2, // S
-  ];
+  const radii = [24 * s, 42 * s, 62 * s, 84 * s, 108 * s, 134 * s];
+  // 12 angles (every 30 deg) for much cleaner radial fanning in dense clusters
+  const baseAngles: number[] = [];
+  for (let i = 0; i < 12; i++) {
+    baseAngles.push(-Math.PI + (i * Math.PI) / 6);
+  }
 
   const placedBoxes: CalloutBox[] = [];
   const placements: CalloutPlacement<TStop>[] = [];
@@ -169,13 +171,15 @@ export function computeStableCalloutPlacements<
       return da - db;
     });
 
-    let bestBox: CalloutBox | null = null;
-    let bestScore = Infinity;
+    let bestCleanBox: CalloutBox | null = null;
+    let bestCleanScore = Infinity;
+    let bestFallbackBox: CalloutBox | null = null;
+    let bestFallbackScore = Infinity;
 
     for (let ri = 0; ri < radii.length; ri++) {
       const r = radii[ri];
       for (const ang of sortedAngles) {
-        const rawCenterX = pt.x + Math.cos(ang) * (r + boxW * 0.3);
+        const rawCenterX = pt.x + Math.cos(ang) * (r + boxW * 0.28);
         const rawCenterY = pt.y + Math.sin(ang) * (r + boxH * 0.42);
 
         const x = Math.max(edgePadX, Math.min(width - edgePadX - boxW, rawCenterX - boxW / 2));
@@ -186,45 +190,54 @@ export function computeStableCalloutPlacements<
         const cand: CalloutBox = { x, y, w: boxW, h: boxH };
 
         let hitPlaced = false;
+        let overlapPenalty = 0;
         for (const b of placedBoxes) {
-          if (rectsOverlap(cand, b, 4 * s)) {
+          if (rectsOverlap(cand, b, 3 * s)) {
             hitPlaced = true;
-            break;
+            overlapPenalty += 220 + overlapArea(cand, b) * 1.4;
           }
         }
-        if (hitPlaced) continue;
 
-        let score = ri * 34;
+        let baseScore = ri * 30;
         if (rectsOverlap(cand, hudAvoid, 6 * s)) {
-          score += 520;
+          baseScore += 520;
         }
         if (rectsOverlap(cand, topRightAvoid, 4 * s)) {
-          score += 360;
+          baseScore += 360;
         }
         for (const other of visibleStops) {
           if (
-            other.pt.x >= cand.x - 6 * s &&
-            other.pt.x <= cand.x + cand.w + 6 * s &&
-            other.pt.y >= cand.y - 6 * s &&
-            other.pt.y <= cand.y + cand.h + 6 * s
+            other.pt.x >= cand.x - 5 * s &&
+            other.pt.x <= cand.x + cand.w + 5 * s &&
+            other.pt.y >= cand.y - 5 * s &&
+            other.pt.y <= cand.y + cand.h + 5 * s
           ) {
-            score += 140;
+            baseScore += 130;
           }
         }
         const distFromPin = Math.hypot(cand.x + cand.w / 2 - pt.x, cand.y + cand.h / 2 - pt.y);
-        score += distFromPin * 0.25;
+        baseScore += distFromPin * 0.25;
 
-        if (score < bestScore) {
-          bestScore = score;
-          bestBox = cand;
+        if (!hitPlaced) {
+          if (baseScore < bestCleanScore) {
+            bestCleanScore = baseScore;
+            bestCleanBox = cand;
+          }
+        } else {
+          const fbScore = baseScore + overlapPenalty;
+          if (fbScore < bestFallbackScore) {
+            bestFallbackScore = fbScore;
+            bestFallbackBox = cand;
+          }
         }
       }
-      if (bestBox && bestScore < 120) break;
+      if (bestCleanBox && bestCleanScore < 110) break;
     }
 
-    if (!bestBox) continue;
-    placedBoxes.push(bestBox);
-    placements.push({ stop, pt, box: bestBox });
+    const chosen = bestCleanBox ?? bestFallbackBox;
+    if (!chosen) continue;
+    placedBoxes.push(chosen);
+    placements.push({ stop, pt, box: chosen });
   }
 
   return placements;
@@ -628,12 +641,17 @@ export function drawGlowingTrajectory({
     const edgePadX = 10 * s;
     const edgePadTop = 12 * s;
     const edgePadBottom = Math.min(height * 0.2, 84 * s);
+    const defaultH = Math.round(21 * s);
     placements = [];
     for (const { stop, pt } of projectedStops) {
       if (!stop.reached) continue;
       if (pt.x < -12 || pt.x > width + 12 || pt.y < -12 || pt.y > height + 12) continue;
-      const off = fixedCalloutOffsets.get(stop.code);
-      if (!off) continue;
+      const off = fixedCalloutOffsets.get(stop.code) ?? {
+        dx: 16 * s,
+        dy: -28 * s,
+        w: ctx.measureText(stop.shortLabel).width + 24 * s,
+        h: defaultH,
+      };
       const bx = Math.max(edgePadX, Math.min(width - edgePadX - off.w, pt.x + off.dx));
       const by = Math.max(edgePadTop, Math.min(height - edgePadBottom - off.h, pt.y + off.dy));
       placements.push({

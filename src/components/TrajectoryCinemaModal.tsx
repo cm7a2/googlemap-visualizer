@@ -49,7 +49,7 @@ import {
 maplibregl.setWorkerUrl(maplibreWorkerUrl);
 
 type MapTheme = 'dark' | 'light' | 'detail';
-type PlaybackSpeed = 0.5 | 1 | 2;
+type PlaybackSpeed = 0.5 | 0.75 | 1 | 2;
 
 interface TrajectoryCinemaModalProps {
   track: AnimatedOutingTrack;
@@ -442,14 +442,17 @@ export function TrajectoryCinemaModal({
         pitch: OVERVIEW_PITCH,
         bearing: OVERVIEW_BEARING,
       };
+      const canvas = overlayCanvasRef.current;
+      const cssW = canvas?.clientWidth || window.innerWidth;
+      const cssH = canvas?.clientHeight || window.innerHeight;
       lastCameraPoseRef.current = overviewPose;
-      cameraPlanRef.current = buildCinemaCameraPlan(track, overviewPose);
+      cameraPlanRef.current = buildCinemaCameraPlan(track, overviewPose, {
+        width: cssW,
+        height: cssH,
+      });
 
       // Pre-solve fixed callout relative offsets ONCE at the full-overview framing so labels never flip during zoom/pan!
-      const canvas = overlayCanvasRef.current;
       if (canvas) {
-        const cssW = canvas.clientWidth || window.innerWidth;
-        const cssH = canvas.clientHeight || window.innerHeight;
         const ctx = canvas.getContext('2d');
         if (ctx && cssW > 0 && cssH > 0) {
           const fontSize = Math.max(10, Math.round(cssW < 460 ? 10.5 : 11.5));
@@ -671,7 +674,7 @@ export function TrajectoryCinemaModal({
   };
 
   const cycleSpeed = () => {
-    setSpeed((curr) => (curr === 0.5 ? 1 : curr === 1 ? 2 : 0.5));
+    setSpeed((curr) => (curr === 0.5 ? 0.75 : curr === 0.75 ? 1 : curr === 1 ? 2 : 0.5));
   };
 
   const handleDismissExportedVideo = () => {
@@ -720,6 +723,7 @@ export function TrajectoryCinemaModal({
         homeBase,
         isDark: theme === 'dark',
         aspect: videoAspect,
+        speed,
         onProgress: (pct) => setExportPercent(pct),
         signal: controller.signal,
       });
@@ -1091,7 +1095,8 @@ export function TrajectoryCinemaModal({
             id="cinema-speed"
             type="button"
             className="playback-speed-btn tabular"
-            title="再生速度切替"
+            title="再生速度切替（0.5x / 0.75x / 1x / 2x）"
+            style={{ minWidth: 48, padding: '0 8px', whiteSpace: 'nowrap' }}
             disabled={isExporting}
             onClick={cycleSpeed}
           >

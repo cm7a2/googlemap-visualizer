@@ -93,6 +93,7 @@ export interface ExportVideoOptions {
   homeBase: LatLng | null;
   isDark: boolean;
   aspect: VideoAspectId;
+  speed?: number;
   durationMs?: number;
   onProgress?: (percent: number) => void;
   signal?: AbortSignal;
@@ -218,6 +219,7 @@ export async function exportTrajectoryVideo({
   homeBase,
   isDark,
   aspect,
+  speed = 1,
   durationMs,
   onProgress,
   signal,
@@ -353,7 +355,10 @@ export async function exportTrajectoryVideo({
       pitch: exportPitch,
       bearing: exportBearing,
     };
-    const cameraPlan = buildCinemaCameraPlan(track, exportOverview);
+    const cameraPlan = buildCinemaCameraPlan(track, exportOverview, {
+      width: cropW,
+      height: cropH,
+    });
 
     // Clamp source crop rect strictly inside integer canvas bounds (prevents Safari IndexSizeError!)
     const srcX = Math.max(0, Math.min(mapCanvas.width - 1, Math.floor(cropLeft * devScaleX)));
@@ -401,12 +406,14 @@ export async function exportTrajectoryVideo({
         })()
       : null;
 
-    // Full 3-phase cinema duration (includes opening overview, smooth zoomed follow, and closing overview pullback)
-    const totalMs =
+    // Full 3-phase cinema duration scaled cleanly by chosen playback speed (0.5x / 0.75x / 1x / 2x)
+    const baseTotalMs =
       durationMs ??
       (track.isPeriodTrack
-        ? Math.min(13500, Math.max(9000, 6200 + track.outingCount * 520))
-        : 7800);
+        ? Math.min(14500, Math.max(9500, 6600 + track.outingCount * 540))
+        : 8200);
+    const safeSpeed = Math.max(0.4, Math.min(2.5, speed || 1));
+    const totalMs = Math.min(28000, Math.max(4000, Math.round(baseTotalMs / safeSpeed)));
 
     const drawCompositeFrame = (routeProgress: number, clockMs: number) => {
       ctx.fillStyle = isDark ? '#0b1220' : '#eaeff3';
