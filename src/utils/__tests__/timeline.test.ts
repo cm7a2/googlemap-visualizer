@@ -6,6 +6,7 @@ import {
   computeTimelineAnalytics,
   detectAllTrips,
   detectHomeBase,
+  detectWorkBases,
 } from '../analytics';
 import { parseLatLng } from '../geo';
 import { lookupMunicipality } from '../municipalityLookup';
@@ -440,5 +441,77 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(hokkaido!.nights).toBe(3);
     expect(hokkaido!.days).toBe(4);
     expect(hokkaido!.title).toBe('北海道旅行');
+  });
+
+  it('auto-detects untagged weekday workplaces and excludes both office and nearby weekday lunches from outings', () => {
+    // Home in Kawasaki (35.5314, 139.6969); untagged Office in Marunouchi (35.6812, 139.7654, ~18km away!)
+    // plus weekday lunch 450m from the office, and a genuine weekend trip to Kamakura (~31km away)
+    const weekdays = ['2026-06-01', '2026-06-02', '2026-06-03', '2026-06-04', '2026-06-05'];
+    const entries: Array<Record<string, unknown>> = [];
+    for (const d of weekdays) {
+      entries.push(
+        {
+          startTime: `${d}T00:00:00+09:00`,
+          endTime: `${d}T07:30:00+09:00`,
+          visit: {
+            hierarchyLevel: '0',
+            topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.5314,139.6969' },
+          },
+        },
+        // Untagged office visit (no WORK tag!) — 9 hours
+        {
+          startTime: `${d}T09:00:00+09:00`,
+          endTime: `${d}T12:00:00+09:00`,
+          visit: {
+            hierarchyLevel: '0',
+            topCandidate: { placeLocation: 'geo:35.6812,139.7654' },
+          },
+        },
+        // Nearby lunch restaurant ~450m away from office
+        {
+          startTime: `${d}T12:05:00+09:00`,
+          endTime: `${d}T12:55:00+09:00`,
+          visit: {
+            hierarchyLevel: '0',
+            topCandidate: { placeLocation: 'geo:35.6775,139.7630' },
+          },
+        },
+        {
+          startTime: `${d}T13:00:00+09:00`,
+          endTime: `${d}T18:30:00+09:00`,
+          visit: {
+            hierarchyLevel: '0',
+            topCandidate: { placeLocation: 'geo:35.6812,139.7654' },
+          },
+        }
+      );
+    }
+    // Genuine Saturday outing to Kamakura
+    entries.push({
+      startTime: '2026-06-06T11:00:00+09:00',
+      endTime: '2026-06-06T16:30:00+09:00',
+      visit: {
+        hierarchyLevel: '0',
+        topCandidate: { placeLocation: 'geo:35.3193,139.5501' },
+      },
+    });
+
+    const parsed = parseTimelineFiles([{ name: 'commute.json', data: entries }]);
+    const home = detectHomeBase(parsed);
+    const workBases = detectWorkBases(parsed, home);
+
+    expect(workBases.length).toBeGreaterThanOrEqual(1);
+    expect(workBases[0].areaLabel).toBe('東京都 千代田区');
+
+    const trips10 = detectAllTrips(parsed, home, 10, {}, workBases);
+    // All 5 weekday office commutes AND all 5 weekday office lunches are excluded — only Saturday Kamakura remains!
+    expect(trips10).toHaveLength(1);
+    expect(trips10[0].startDate).toBe('2026-06-06');
+    expect(trips10[0].title).toContain('鎌倉市');
+
+    // Manual area exclusion removes Kamakura too when selected
+    const kamakuraCode = trips10[0].municipalities[0].code;
+    const tripsAfterManualExclude = detectAllTrips(parsed, home, 10, {}, workBases, [kamakuraCode]);
+    expect(tripsAfterManualExclude).toHaveLength(0);
   });
 });

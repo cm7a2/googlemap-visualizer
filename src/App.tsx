@@ -21,6 +21,7 @@ import {
   computeTimelineAnalytics,
   detectAllTrips,
   detectHomeBase,
+  detectWorkBases,
 } from './utils/analytics';
 import {
   buildOutingRouteTrack,
@@ -30,6 +31,28 @@ import {
 import { buildSampleTimelineJson } from './utils/sampleData';
 import { parseTimelineFiles } from './utils/timelineParser';
 import type { WorkerMessage } from './workers/parseWorker';
+
+const EXCLUDED_AREAS_STORAGE_KEY = 'odekake_excluded_areas_v1';
+
+interface ExcludedArea {
+  code: string;
+  label: string;
+}
+
+function loadExcludedAreas(): ExcludedArea[] {
+  try {
+    const raw = window.localStorage.getItem(EXCLUDED_AREAS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is ExcludedArea =>
+        item && typeof item.code === 'string' && typeof item.label === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
 
 type AreaFilter =
   | { kind: 'pref'; value: string }
@@ -51,6 +74,7 @@ export default function App() {
   const [thresholdKm, setThresholdKm] = useState<OutingThresholdKm>(30);
   const [cinemaSelection, setCinemaSelection] = useState<CinemaSelection>(null);
   const [areaFilter, setAreaFilter] = useState<AreaFilter>(null);
+  const [excludedAreas, setExcludedAreas] = useState<ExcludedArea[]>(() => loadExcludedAreas());
 
   // Parsing state
   const [isParsing, setIsParsing] = useState(false);
@@ -164,15 +188,55 @@ export default function App() {
     applyParsedData(parsed);
   }, [applyParsedData]);
 
-  // Global home base & threshold-filtered outings
+  // Global home base, auto-detected workplace(s), & threshold-filtered outings
   const homeBase = useMemo(
     () => (timelineData ? detectHomeBase(timelineData) : null),
     [timelineData]
   );
 
+  const workBases = useMemo(
+    () => (timelineData ? detectWorkBases(timelineData, homeBase) : []),
+    [timelineData, homeBase]
+  );
+
+  const excludedMuniCodes = useMemo(
+    () => excludedAreas.map((a) => a.code),
+    [excludedAreas]
+  );
+
+  const handleExcludeArea = useCallback((code: string, label: string) => {
+    setExcludedAreas((prev) => {
+      if (prev.some((a) => a.code === code)) return prev;
+      const next = [...prev, { code, label }];
+      try {
+        window.localStorage.setItem(EXCLUDED_AREAS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+    setAreaFilter((curr) => (curr?.kind === 'muni' && curr.value === code ? null : curr));
+    setCinemaSelection(null);
+  }, []);
+
+  const handleRestoreArea = useCallback((code: string) => {
+    setExcludedAreas((prev) => {
+      const next = prev.filter((a) => a.code !== code);
+      try {
+        window.localStorage.setItem(EXCLUDED_AREAS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
   const allTrips = useMemo(
-    () => (timelineData ? detectAllTrips(timelineData, homeBase, thresholdKm, {}) : []),
-    [timelineData, homeBase, thresholdKm]
+    () =>
+      timelineData
+        ? detectAllTrips(timelineData, homeBase, thresholdKm, {}, workBases, excludedMuniCodes)
+        : [],
+    [timelineData, homeBase, thresholdKm, workBases, excludedMuniCodes]
   );
 
   const analytics = useMemo(
@@ -324,11 +388,19 @@ export default function App() {
                   <span className="kpi-value tabular">{periodTrips.length}</span>
                   <span className="kpi-unit">回</span>
                 </div>
-                <span className="kpi-note" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span
+                  className="kpi-note"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}
+                >
                   <Home size={12} aria-hidden="true" />
                   {homeBase
                     ? `${homeBase.areaLabel}から ${thresholdKm}km+`
                     : `自宅から ${thresholdKm}km+`}
+                  {workBases.length > 0 && (
+                    <span title={workBases.map((w) => `${w.areaLabel}（${w.source}）`).join(' / ')}>
+                      · 職場除外済
+                    </span>
+                  )}
                 </span>
               </div>
 
@@ -404,11 +476,15 @@ export default function App() {
                 thresholdKm={thresholdKm}
                 selectedTripId={cinemaSelection?.kind === 'trip' ? cinemaSelection.tripId : null}
                 areaFilter={areaFilter}
+                workBases={workBases}
+                excludedAreas={excludedAreas}
                 onSelectTrip={handleSelectTrip}
                 onChangeAreaFilter={(next) => {
                   setAreaFilter(next);
                   setCinemaSelection(null);
                 }}
+                onExcludeArea={handleExcludeArea}
+                onRestoreArea={handleRestoreArea}
               />
             </div>
           </div>

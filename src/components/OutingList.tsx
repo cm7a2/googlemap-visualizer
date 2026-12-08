@@ -1,15 +1,22 @@
 import {
+  Building2,
   ChevronDown,
   ChevronUp,
   Clock,
   Compass,
+  EyeOff,
   Globe,
   MapPin,
   Play,
+  X,
 } from 'lucide-react';
 import { useState } from 'react';
 import type { DetectedTrip } from '../types/timeline';
-import type { OutingAreaSummary, OutingPrefectureSummary } from '../utils/analytics';
+import type {
+  OutingAreaSummary,
+  OutingPrefectureSummary,
+  WorkBaseInfo,
+} from '../utils/analytics';
 import {
   formatDateJP,
   formatDateRangeJP,
@@ -27,10 +34,14 @@ interface OutingListProps {
   thresholdKm: number;
   selectedTripId: string | null;
   areaFilter: { kind: 'pref'; value: string } | { kind: 'muni'; value: string } | null;
+  workBases: WorkBaseInfo[];
+  excludedAreas: Array<{ code: string; label: string }>;
   onSelectTrip: (trip: DetectedTrip) => void;
   onChangeAreaFilter: (
     next: { kind: 'pref'; value: string } | { kind: 'muni'; value: string } | null
   ) => void;
+  onExcludeArea: (code: string, label: string) => void;
+  onRestoreArea: (code: string) => void;
 }
 
 export function OutingList({
@@ -42,8 +53,12 @@ export function OutingList({
   thresholdKm,
   selectedTripId,
   areaFilter,
+  workBases,
+  excludedAreas,
   onSelectTrip,
   onChangeAreaFilter,
+  onExcludeArea,
+  onRestoreArea,
 }: OutingListProps) {
   const [areaMode, setAreaMode] = useState<'pref' | 'muni'>('pref');
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -151,6 +166,34 @@ export function OutingList({
             })
           )}
         </div>
+
+        {(workBases.length > 0 || excludedAreas.length > 0) && (
+          <div className="work-exclude-bar" aria-label="除外中の職場・通勤エリア">
+            {workBases.map((wb, idx) => (
+              <span
+                key={`${wb.areaLabel}-${idx}`}
+                className="work-exclude-pill auto"
+                title={`自動除外（${wb.source}）`}
+              >
+                <Building2 size={11} aria-hidden="true" />
+                職場除外: {wb.areaLabel}
+              </span>
+            ))}
+            {excludedAreas.map((area) => (
+              <button
+                key={area.code}
+                type="button"
+                className="work-exclude-pill manual"
+                title={`${area.label}の除外を解除`}
+                onClick={() => onRestoreArea(area.code)}
+              >
+                <EyeOff size={11} aria-hidden="true" />
+                {area.label}
+                <X size={11} aria-hidden="true" />
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Outing Cards List */}
@@ -265,11 +308,23 @@ export function OutingList({
                           {trip.municipalities.map((m) => (
                             <div key={m.code} className="outing-muni-row tabular">
                               <span>{m.fullLabel}</span>
-                              <span>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                                 <strong>{formatDurationMin(m.durationMin)}</strong>
-                                <span style={{ color: 'var(--ink-muted)', marginLeft: 6 }}>
+                                <span style={{ color: 'var(--ink-muted)' }}>
                                   （{m.visitCount}回）
                                 </span>
+                                <button
+                                  type="button"
+                                  className="exclude-muni-btn"
+                                  title={`${m.fullLabel}を職場・通勤先としておでかけ一覧から除外`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onExcludeArea(m.code, m.fullLabel);
+                                  }}
+                                >
+                                  <EyeOff size={11} aria-hidden="true" />
+                                  除外
+                                </button>
                               </span>
                             </div>
                           ))}

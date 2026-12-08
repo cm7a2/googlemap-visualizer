@@ -1975,6 +1975,57 @@ a:focus-visible {
   color: var(--ink-secondary);
 }
 
+.work-exclude-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-hairline);
+}
+
+.work-exclude-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 600;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-muted);
+}
+
+.work-exclude-pill.manual {
+  cursor: pointer;
+  color: var(--ink-secondary);
+}
+
+.work-exclude-pill.manual:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.exclude-muni-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.exclude-muni-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .period-play-cta {
   padding: 5px 12px !important;
   min-height: 30px !important;

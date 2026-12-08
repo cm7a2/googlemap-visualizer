@@ -94,36 +94,133 @@ export function detectHomeBase(data: ParsedTimelineData): HomeBaseInfo | null {
   };
 }
 
-function pickDominantCluster(
-  visits: VisitRecord[],
-  radiusKm: number
-): { lat: number; lng: number; totalDurationMin: number } | null {
-  const clusters: Array<{
-    latSum: number;
-    lngSum: number;
-    count: number;
-    totalDurationMin: number;
-    lat: number;
-    lng: number;
-  }> = [];
+export interface WorkBaseInfo extends LatLng {
+  areaLabel: string;
+  source: string;
+}
+
+function getLocalDayOfWeek(ymd: string): number {
+  return new Date(`${ymd}T12:00:00Z`).getUTCDay(); // 0=Sun, 1=Mon..5=Fri, 6=Sat
+}
+
+/**
+ * Infers workplace location(s) from explicit WORK labels AND weekday daytime stay patterns
+ * (so offices without Google's WORK tag—and nearby weekday lunch/station visits—are still excluded).
+ */
+export function detectWorkBases(
+  data: ParsedTimelineData,
+  homeBase: HomeBaseInfo | null
+): WorkBaseInfo[] {
+  const results: WorkBaseInfo[] = [];
+
+  const isNearHome = (pt: LatLng) => homeBase !== null && haversineKm(homeBase, pt) < 0.8;
+  const isDuplicate = (pt: LatLng) => results.some((w) => haversineKm(w, pt) < 0.8);
+
+  const pushWork = (lat: number, lng: number, source: string) => {
+    const pt = { lat, lng };
+    if (isNearHome(pt) || isDuplicate(pt)) return;
+    const area = lookupMunicipality(lat, lng);
+    results.push({ lat, lng, areaLabel: area.fullLabel, source });
+  };
+
+  // 1. Android userLocationProfile WORK
+  for (const fp of data.frequentPlaces) {
+    if (fp.semanticType === 'work') {
+      pushWork(fp.lat, fp.lng, 'タイムライン設定（職場）');
+    }
+  }
+
+  // 2. Visits explicitly tagged WORK / INFERRED_WORK
+  const taggedWorkVisits = data.visits.filter((v) => v.semanticType === 'work');
+  if (taggedWorkVisits.length > 0) {
+    const taggedClusters = clusterVisits(taggedWorkVisits, 0.5);
+    for (const c of taggedClusters) {
+      if (c.count >= 2 || c.totalDurationMin >= 180) {
+        pushWork(c.lat, c.lng, '職場タグの滞在履歴');
+      }
+    }
+  }
+
+  // 3. Auto-inference from frequent weekday daytime stays (catches untagged offices on iOS/Android)
+  const candidateVisits = data.visits.filter(
+    (v) => v.semanticType !== 'home' && v.durationMin >= 60 && !isNearHome(v)
+  );
+  if (candidateVisits.length > 0) {
+    const clusters = clusterVisits(candidateVisits, 0.5);
+    for (const c of clusters) {
+      if (results.length >= 3) break;
+      const totalDays = c.allDates.size;
+      const weekdayLongDays = c.weekdayLongDates.size;
+      if (totalDays === 0 || weekdayLongDays === 0) continue;
+
+      const weekdayRatio = c.weekdayDates.size / totalDays;
+      const avgWeekdayMin = c.weekdayDurationMin / Math.max(c.weekdayDates.size, 1);
+
+      const isFrequentOffice = weekdayLongDays >= 8 && weekdayRatio >= 0.6;
+      const isLongStayOffice = weekdayLongDays >= 4 && avgWeekdayMin >= 240 && weekdayRatio >= 0.7;
+
+      if (isFrequentOffice || isLongStayOffice) {
+        pushWork(c.lat, c.lng, '平日の滞在パターンから自動推定');
+      }
+    }
+  }
+
+  return results;
+}
+
+interface VisitCluster {
+  latSum: number;
+  lngSum: number;
+  count: number;
+  totalDurationMin: number;
+  lat: number;
+  lng: number;
+  allDates: Set<string>;
+  weekdayDates: Set<string>;
+  weekdayLongDates: Set<string>;
+  weekdayDurationMin: number;
+}
+
+function clusterVisits(visits: VisitRecord[], radiusKm: number): VisitCluster[] {
+  const clusters: VisitCluster[] = [];
 
   for (const v of visits) {
-    let matched = false;
+    const dow = getLocalDayOfWeek(v.localDate);
+    const isWeekday = dow >= 1 && dow <= 5;
+    let matched: VisitCluster | undefined;
+
     for (const c of clusters) {
       if (Math.abs(c.lat - v.lat) < 0.02 && Math.abs(c.lng - v.lng) < 0.02) {
         if (haversineKm(c, v) <= radiusKm) {
-          c.latSum += v.lat;
-          c.lngSum += v.lng;
-          c.count += 1;
-          c.lat = c.latSum / c.count;
-          c.lng = c.lngSum / c.count;
-          c.totalDurationMin += Math.max(v.durationMin, 15);
-          matched = true;
+          matched = c;
           break;
         }
       }
     }
-    if (!matched) {
+
+    if (matched) {
+      matched.latSum += v.lat;
+      matched.lngSum += v.lng;
+      matched.count += 1;
+      matched.lat = matched.latSum / matched.count;
+      matched.lng = matched.lngSum / matched.count;
+      matched.totalDurationMin += Math.max(v.durationMin, 15);
+      matched.allDates.add(v.localDate);
+      if (isWeekday) {
+        matched.weekdayDates.add(v.localDate);
+        matched.weekdayDurationMin += v.durationMin;
+        if (v.durationMin >= 120) {
+          matched.weekdayLongDates.add(v.localDate);
+        }
+      }
+    } else {
+      const allDates = new Set<string>([v.localDate]);
+      const weekdayDates = new Set<string>();
+      const weekdayLongDates = new Set<string>();
+      if (isWeekday) {
+        weekdayDates.add(v.localDate);
+        if (v.durationMin >= 120) weekdayLongDates.add(v.localDate);
+      }
       clusters.push({
         latSum: v.lat,
         lngSum: v.lng,
@@ -131,13 +228,24 @@ function pickDominantCluster(
         totalDurationMin: Math.max(v.durationMin, 15),
         lat: v.lat,
         lng: v.lng,
+        allDates,
+        weekdayDates,
+        weekdayLongDates,
+        weekdayDurationMin: isWeekday ? v.durationMin : 0,
       });
     }
   }
 
-  if (clusters.length === 0) return null;
   clusters.sort((a, b) => b.totalDurationMin - a.totalDurationMin);
-  return clusters[0];
+  return clusters;
+}
+
+function pickDominantCluster(
+  visits: VisitRecord[],
+  radiusKm: number
+): { lat: number; lng: number; totalDurationMin: number } | null {
+  const clusters = clusterVisits(visits, radiusKm);
+  return clusters.length > 0 ? clusters[0] : null;
 }
 
 export function matchesPeriod(
@@ -530,9 +638,27 @@ export function detectAllTrips(
   data: ParsedTimelineData,
   homeBase: HomeBaseInfo | null,
   thresholdKm: number,
-  customNames: Record<string, string>
+  customNames: Record<string, string>,
+  workBases?: WorkBaseInfo[],
+  excludedMuniCodes: string[] = []
 ): DetectedTrip[] {
   if (!homeBase || data.visits.length === 0) return [];
+
+  const resolvedWorkBases = workBases ?? detectWorkBases(data, homeBase);
+  const excludedSet = excludedMuniCodes.length > 0 ? new Set(excludedMuniCodes) : null;
+
+  // Track dates on which the user visited a workplace (to also filter nearby lunches/errands on workdays)
+  const workVisitDates = new Set<string>();
+  if (resolvedWorkBases.length > 0) {
+    for (const v of data.visits) {
+      if (
+        v.semanticType === 'work' ||
+        resolvedWorkBases.some((wb) => haversineKm(wb, v) <= 0.8)
+      ) {
+        workVisitDates.add(v.localDate);
+      }
+    }
+  }
 
   interface AwayVisit {
     visit: VisitRecord;
@@ -543,6 +669,32 @@ export function detectAllTrips(
   for (const v of data.visits) {
     if (v.semanticType === 'home' || v.semanticType === 'work') continue;
     if (v.durationMin < MIN_STAY_DURATION_MIN) continue;
+
+    // Exclude auto-detected workplace buildings (<= 0.8 km anytime) AND nearby workday lunches/stations (<= 2.2 km)
+    if (resolvedWorkBases.length > 0) {
+      let isWorkRelated = false;
+      for (const wb of resolvedWorkBases) {
+        const distToWork = haversineKm(wb, v);
+        if (distToWork <= 0.8) {
+          isWorkRelated = true;
+          break;
+        }
+        if (distToWork <= 2.2) {
+          const dow = getLocalDayOfWeek(v.localDate);
+          if ((dow >= 1 && dow <= 5) || workVisitDates.has(v.localDate)) {
+            isWorkRelated = true;
+            break;
+          }
+        }
+      }
+      if (isWorkRelated) continue;
+    }
+
+    if (excludedSet) {
+      const area = lookupMunicipality(v.lat, v.lng);
+      if (excludedSet.has(area.code)) continue;
+    }
+
     const distKm = haversineKm(homeBase, v);
     if (distKm >= thresholdKm) {
       awayVisits.push({ visit: v, distKm });
