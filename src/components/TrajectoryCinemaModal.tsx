@@ -29,7 +29,7 @@ import {
 import type { HomeBaseInfo } from '../utils/analytics';
 import {
   buildCinemaCameraPlan,
-  evaluateTimelineWithDwells,
+  evaluateTimelineProgress,
   sampleCinemaCamera,
   timelineToRouteProgress,
   type CameraPose,
@@ -41,6 +41,7 @@ import {
   formatCinemaDateParts,
   formatCinemaDistanceKm,
   type FixedCalloutOffset,
+  type RenderedCalloutHit,
 } from '../utils/cinemaCanvasRenderer';
 import { formatDurationMin, formatStayWindowJP } from '../utils/format';
 import {
@@ -69,6 +70,7 @@ export interface CinemaOutingNav {
   totalCount: number;
   prevTitle: string | null;
   nextTitle: string | null;
+  unitLabel?: string;
   onPrev: () => void;
   onNext: () => void;
 }
@@ -255,6 +257,7 @@ export function TrajectoryCinemaModal({
   const autoCameraRef = useRef(true);
   const cameraPlanRef = useRef<CinemaCameraPlan | null>(null);
   const fixedCalloutsRef = useRef<Map<string, FixedCalloutOffset> | undefined>(undefined);
+  const renderedCalloutsRef = useRef<RenderedCalloutHit[]>([]);
   const lastCameraPoseRef = useRef<CameraPose | null>(null);
   const isExportingRef = useRef(false);
   const exportedVideoRef = useRef<ExportVideoResult | null>(null);
@@ -372,20 +375,15 @@ export function TrajectoryCinemaModal({
       if (!ctx) return;
 
       const plan = cameraPlanRef.current;
-      const { routeProgress, activeDwell } = plan
-        ? evaluateTimelineWithDwells(plan.dwells, timelineT)
-        : { routeProgress: timelineToRouteProgress(timelineT), activeDwell: null };
-      const frame = sampleCinemaFrame(track, routeProgress);
+      const { routeProgress, overnightGlows } = plan
+        ? evaluateTimelineProgress(plan, timelineT)
+        : { routeProgress: timelineToRouteProgress(timelineT), overnightGlows: {} };
+      const frame = sampleCinemaFrame(track, routeProgress, {
+        timelineT,
+        stopReachTimelineT: plan?.stopReachTimelineT,
+      });
 
-      // During an overnight stay dwell, smoothly sweep the HUD clock from check-in through the night to next morning!
-      const displayTimeMs = activeDwell
-        ? activeDwell.stayStartMs +
-          (activeDwell.stayEndMs - activeDwell.stayStartMs) * activeDwell.dwellProgress
-        : frame.currentTimeMs;
-      const displayAreaLabel = activeDwell
-        ? track.stops.find((s) => s.code === activeDwell.stopCode)?.fullLabel ??
-          frame.currentAreaLabel
-        : frame.currentAreaLabel;
+      const calloutHits: RenderedCalloutHit[] = [];
 
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -403,18 +401,20 @@ export function TrajectoryCinemaModal({
         clockMs,
         scaleFactor: 1,
         fixedCalloutOffsets: fixedCalloutsRef.current,
-        activeOvernightDwell: activeDwell,
+        overnightGlows,
+        renderedCalloutsOut: calloutHits,
       });
 
       ctx.restore();
+      renderedCalloutsRef.current = calloutHits;
 
       const now = performance.now();
       if (syncReactHud) {
         lastHudSyncMsRef.current = now;
         setHudProgress(timelineT);
-        setHudTimeMs(displayTimeMs);
+        setHudTimeMs(frame.currentTimeMs);
         setHudDistanceKm(frame.traveledKm);
-        setHudAreaLabel(displayAreaLabel);
+        setHudAreaLabel(frame.currentAreaLabel);
         setHudOutingTitle(frame.activeOutingTitle);
         if (sliderElRef.current) {
           sliderElRef.current.value = String(Math.round(timelineT * 1000));
@@ -422,13 +422,13 @@ export function TrajectoryCinemaModal({
       } else if (now - lastHudSyncMsRef.current > 60) {
         // Direct DOM text updates during 60fps playback -> ZERO React re-render overhead!
         lastHudSyncMsRef.current = now;
-        const { dateLine, timeLine } = formatCinemaDateParts(displayTimeMs);
+        const { dateLine, timeLine } = formatCinemaDateParts(frame.currentTimeMs);
         if (hudDateElRef.current) hudDateElRef.current.textContent = dateLine;
         if (hudTimeElRef.current) hudTimeElRef.current.textContent = timeLine;
         if (hudDistElRef.current) {
           hudDistElRef.current.textContent = formatCinemaDistanceKm(frame.traveledKm);
         }
-        if (hudAreaElRef.current) hudAreaElRef.current.textContent = displayAreaLabel;
+        if (hudAreaElRef.current) hudAreaElRef.current.textContent = frame.currentAreaLabel;
         if (hudOutingElRef.current) hudOutingElRef.current.textContent = frame.activeOutingTitle;
         if (sliderElRef.current) sliderElRef.current.value = String(Math.round(timelineT * 1000));
       }
@@ -678,19 +678,17 @@ export function TrajectoryCinemaModal({
 
   // Continuous 60fps requestAnimationFrame loop driving smooth 3-phase cinema camera & glowing trajectory
   useEffect(() => {
-    // Fluid 3-phase duration (opening overview + zoomed aerial follow + overnight dwells + closing overview pullback)
-    const overnightCount = Math.min(8, track.stops.filter((s) => s.isOvernight).length);
-    const dwellExtraMs = overnightCount * (track.isPeriodTrack ? 550 : 900);
-    const baseDurationMs =
-      (track.isPeriodTrack
-        ? Math.min(16000, Math.max(10500, 7400 + track.outingCount * 560))
-        : Math.min(10200, Math.max(7400, 6400 + track.legs.length * 400))) + dwellExtraMs;
+    // Fluid 3-phase duration (opening overview + duration-paced aerial follow + closing overview pullback)
+    const baseCoreMs = track.isPeriodTrack
+      ? Math.min(15500, Math.max(10200, 7200 + track.outingCount * 540))
+      : Math.min(9800, Math.max(7200, 6200 + track.legs.length * 380));
 
     lastFrameMsRef.current = performance.now();
 
     const tick = (now: number) => {
       const dt = Math.min(50, Math.max(0, now - lastFrameMsRef.current));
       lastFrameMsRef.current = now;
+      const baseDurationMs = baseCoreMs + (cameraPlanRef.current?.recommendedExtraMs ?? 0);
 
       if (isPlayingRef.current && !isExporting) {
         const next = Math.min(1, progressRef.current + (dt * speedRef.current) / baseDurationMs);
@@ -939,16 +937,41 @@ export function TrajectoryCinemaModal({
     const tapX = e.clientX - rect.left;
     const tapY = e.clientY - rect.top;
 
+    // 1. Hit-test rendered place-name callout bubbles first (topmost drawn wins)
+    const callouts = renderedCalloutsRef.current;
+    const padHit = 6;
+    for (let i = callouts.length - 1; i >= 0; i--) {
+      const hit = callouts[i];
+      const { box } = hit;
+      if (
+        tapX >= box.x - padHit &&
+        tapX <= box.x + box.w + padHit &&
+        tapY >= box.y - padHit &&
+        tapY <= box.y + box.h + padHit
+      ) {
+        const stop = track.stops.find((s) => s.code === hit.stopCode);
+        if (stop) {
+          setSelectedPin({ stop, x: box.x + box.w / 2, y: box.y + box.h / 2 });
+          return;
+        }
+      }
+    }
+
+    // 2. Hit-test visible destination pins (30px touch radius)
     const plan = cameraPlanRef.current;
+    const timelineT = progressRef.current;
     const { routeProgress } = plan
-      ? evaluateTimelineWithDwells(plan.dwells, progressRef.current)
-      : { routeProgress: timelineToRouteProgress(progressRef.current) };
-    const frame = sampleCinemaFrame(track, routeProgress);
+      ? evaluateTimelineProgress(plan, timelineT)
+      : { routeProgress: timelineToRouteProgress(timelineT) };
+    const frame = sampleCinemaFrame(track, routeProgress, {
+      timelineT,
+      stopReachTimelineT: plan?.stopReachTimelineT,
+    });
     const stateByCode = new Map(frame.stopStates.map((s) => [s.code, s]));
 
     let bestStop: TrackStop | null = null;
     let bestPt: { x: number; y: number } | null = null;
-    let bestDist = 30; // generous 30px touch tap radius
+    let bestDist = 30;
 
     for (const stop of track.stops) {
       const st = stateByCode.get(stop.code);
@@ -974,15 +997,16 @@ export function TrajectoryCinemaModal({
   const { dateLine, timeLine } = formatCinemaDateParts(hudTimeMs);
   const distText = formatCinemaDistanceKm(hudDistanceKm);
 
+  const navUnit = outingNav?.unitLabel ?? 'おでかけ';
   const swipeFeedbackText =
     Math.abs(swipeDx) >= 22 && outingNav
       ? swipeDx < 0
         ? outingNav.nextTitle
-          ? `次のおでかけ: ${outingNav.nextTitle}`
-          : '最後のおでかけです'
+          ? `最近へ: ${outingNav.nextTitle}`
+          : `最新の${navUnit}です`
         : outingNav.prevTitle
-          ? `前のおでかけ: ${outingNav.prevTitle}`
-          : '最初のおでかけです'
+          ? `昔へ: ${outingNav.prevTitle}`
+          : `最古の${navUnit}です`
       : null;
 
   return (
@@ -1005,16 +1029,17 @@ export function TrajectoryCinemaModal({
         <div ref={mapContainerRef} id="cinema-map-canvas" className="cinema-map-layer" />
         <canvas ref={overlayCanvasRef} id="cinema-glow-canvas" className="cinema-overlay-canvas" />
 
-        {/* Pin Detail Popup (tap any visible pin for 地名 + 滞在日時) */}
+        {/* Pin & Callout Detail Popup (tap any visible pin or place-name bubble for 地名 + 滞在日時) */}
         {selectedPin && !isExporting && !exportedVideo && (() => {
           const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
           const vh = typeof window !== 'undefined' ? window.innerHeight : 780;
           const popupW = Math.min(290, vw - 24);
           const left = Math.max(12, Math.min(vw - popupW - 12, selectedPin.x - popupW / 2));
-          const preferAbove = selectedPin.y > 240;
+          const minTop = left < 310 ? 186 : 64;
+          const preferAbove = selectedPin.y - 156 >= minTop;
           const top = preferAbove
-            ? Math.max(16, selectedPin.y - 148)
-            : Math.min(vh - 210, selectedPin.y + 20);
+            ? Math.max(minTop, selectedPin.y - 152)
+            : Math.min(vh - 210, Math.max(minTop, selectedPin.y + 18));
           const stays = selectedPin.stop.stays;
           const preferredStays = selectedPin.stop.isOvernight
             ? stays.filter((s) => s.isOvernight)
@@ -1068,15 +1093,15 @@ export function TrajectoryCinemaModal({
           );
         })()}
 
-        {/* Left / Right Outing Navigation Arrows (complements mobile left/right swipe & desktop Arrow keys) */}
+        {/* Left (昔) / Right (最近) Navigation Arrows (complements mobile swipe & Arrow keys) */}
         {outingNav && !isExporting && !exportedVideo && (
           <>
             <button
               id="cinema-nav-prev"
               type="button"
               className="cinema-nav-arrow prev"
-              aria-label={outingNav.prevTitle ? `前のおでかけ: ${outingNav.prevTitle}` : '前のおでかけはありません'}
-              title={outingNav.prevTitle ? `前のおでかけ: ${outingNav.prevTitle}` : undefined}
+              aria-label={outingNav.prevTitle ? `前の${navUnit}（昔）: ${outingNav.prevTitle}` : `これより前の${navUnit}はありません`}
+              title={outingNav.prevTitle ? `昔へ: ${outingNav.prevTitle}` : undefined}
               disabled={!outingNav.prevTitle}
               onClick={outingNav.onPrev}
             >
@@ -1086,8 +1111,8 @@ export function TrajectoryCinemaModal({
               id="cinema-nav-next"
               type="button"
               className="cinema-nav-arrow next"
-              aria-label={outingNav.nextTitle ? `次のおでかけ: ${outingNav.nextTitle}` : '次のおでかけはありません'}
-              title={outingNav.nextTitle ? `次のおでかけ: ${outingNav.nextTitle}` : undefined}
+              aria-label={outingNav.nextTitle ? `次の${navUnit}（最近）: ${outingNav.nextTitle}` : `これより新しい${navUnit}はありません`}
+              title={outingNav.nextTitle ? `最近へ: ${outingNav.nextTitle}` : undefined}
               disabled={!outingNav.nextTitle}
               onClick={outingNav.onNext}
             >
@@ -1171,7 +1196,7 @@ export function TrajectoryCinemaModal({
                     display: 'inline-block',
                   }}
                 />
-                宿泊（ピンタップで日時表示）
+                宿泊（ピン・地名タップで日時表示）
               </span>
             </div>
           )}

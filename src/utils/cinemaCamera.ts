@@ -1,4 +1,3 @@
-import type { LatLng } from '../types/timeline';
 import type { AnimatedOutingTrack } from './routeAnimation';
 
 export interface CameraPose {
@@ -9,39 +8,34 @@ export interface CameraPose {
   bearing: number;
 }
 
-export interface OvernightDwellEvent {
+export interface OvernightGlowNode {
   stopCode: string;
-  shortLabel: string;
-  center: LatLng;
-  reachProgress: number; // 0..1 along route
-  dwellStartT: number; // 0..1 along cinema timeline
-  dwellEndT: number; // 0..1 along cinema timeline
-  stayStartMs: number;
-  stayEndMs: number;
-  mx: number;
-  my: number;
-  dwellZoom: number;
+  reachT: number;
+  glowSigmaT: number;
 }
 
-export interface ActiveOvernightDwell {
-  stopCode: string;
-  shortLabel: string;
-  center: LatLng;
-  dwellProgress: number; // 0..1 inside the pause
-  stayStartMs: number;
-  stayEndMs: number;
+export interface CinemaTimelineSample {
+  routeProgress: number;
+  overnightGlows: Record<string, number>;
 }
 
 export interface CinemaCameraSample {
   pose: CameraPose;
   routeProgress: number;
   phase: 'opening' | 'follow' | 'closing';
-  activeDwell: ActiveOvernightDwell | null;
+  overnightGlows: Record<string, number>;
 }
 
 export interface CinemaCameraPlan {
   overview: CameraPose;
-  dwells: OvernightDwellEvent[];
+  /** Inverted CDF lookup table mapping travel fraction u in [0, 1] -> routeProgress in [0, 1] */
+  warpToRouteProgress: number[];
+  /** Exact timelineT in [TRAVEL_START_T, TRAVEL_END_T] when each stop is reached */
+  stopReachTimelineT: Map<string, number>;
+  /** Overnight glow envelopes used to softly illuminate existing overnight callouts on pass-through */
+  overnightGlowNodes: OvernightGlowNode[];
+  /** Suggested extra playback duration (ms) proportional to total stay slow-down mass */
+  recommendedExtraMs: number;
   timelineSamples: Array<{
     mx: number;
     my: number;
@@ -93,63 +87,153 @@ export function timelineToRouteProgress(timelineT: number): number {
 }
 
 /**
- * Evaluates exact route progress (with brief pauses at overnight stays!) and any active overnight dwell
- * for a given normalized cinema timeline position `timelineT` in [0, 1].
+ * Builds a smooth, strictly monotonic stay-duration-weighted time warp along the route:
+ * - Zero hard pauses (the beam never freezes!)
+ * - Naturally slows down in proportion to stay duration: overnight stays glide slowest,
+ *   half-day spots slow noticeably, brief stops pass briskly, and open transit moves smoothly.
  */
-export function evaluateTimelineWithDwells(
-  dwells: OvernightDwellEvent[],
-  rawTimelineT: number
-): { routeProgress: number; activeDwell: ActiveOvernightDwell | null } {
-  const t = Math.max(0, Math.min(1, rawTimelineT));
-  if (t <= TRAVEL_START_T) {
-    return { routeProgress: 0, activeDwell: null };
-  }
-  if (t >= TRAVEL_END_T) {
-    return { routeProgress: 1, activeDwell: null };
-  }
-  if (dwells.length === 0) {
-    return {
-      routeProgress: (t - TRAVEL_START_T) / TRAVEL_SPAN_T,
-      activeDwell: null,
-    };
-  }
+function buildDurationTimeWarp(track: AnimatedOutingTrack): {
+  warpToRouteProgress: number[];
+  stopReachTimelineT: Map<string, number>;
+  overnightGlowNodes: OvernightGlowNode[];
+  recommendedExtraMs: number;
+} {
+  const B = 240;
+  const extra = new Array<number>(B).fill(0);
+  const sigmaP = track.isPeriodTrack ? 0.017 : 0.032;
+  const invTwoSigmaSq = 1 / (2 * sigmaP * sigmaP);
 
-  let prevT = TRAVEL_START_T;
-  let prevP = 0;
+  for (const stop of track.stops) {
+    const centerP = Math.max(0.03, Math.min(0.97, stop.reachProgress));
+    const hours = Math.max(0.25, stop.durationMin / 60);
+    // Smooth logarithmic stay-duration weighting:
+    // ~1h -> ~1.1, ~4h half-day -> ~2.8, ~12h overnight -> ~7.1
+    const amp = stop.isOvernight
+      ? Math.min(8.0, 2.2 + Math.log1p(hours) * 1.95)
+      : Math.min(5.2, Math.log1p(hours) * 1.75);
 
-  for (const d of dwells) {
-    if (t < d.dwellStartT) {
-      const spanT = Math.max(1e-6, d.dwellStartT - prevT);
-      const frac = Math.max(0, Math.min(1, (t - prevT) / spanT));
-      return {
-        routeProgress: prevP + (d.reachProgress - prevP) * frac,
-        activeDwell: null,
-      };
+    const lo = Math.max(0, Math.floor((centerP - sigmaP * 3.2) * B));
+    const hi = Math.min(B - 1, Math.ceil((centerP + sigmaP * 3.2) * B));
+    for (let i = lo; i <= hi; i++) {
+      const pm = (i + 0.5) / B;
+      const dp = pm - centerP;
+      extra[i] += amp * Math.exp(-(dp * dp) * invTwoSigmaSq);
     }
-    if (t <= d.dwellEndT) {
-      const spanD = Math.max(1e-6, d.dwellEndT - d.dwellStartT);
-      return {
-        routeProgress: d.reachProgress,
-        activeDwell: {
-          stopCode: d.stopCode,
-          shortLabel: d.shortLabel,
-          center: d.center,
-          dwellProgress: Math.max(0, Math.min(1, (t - d.dwellStartT) / spanD)),
-          stayStartMs: d.stayStartMs,
-          stayEndMs: d.stayEndMs,
-        },
-      };
-    }
-    prevT = d.dwellEndT;
-    prevP = d.reachProgress;
   }
 
-  const tailSpanT = Math.max(1e-6, TRAVEL_END_T - prevT);
-  const tailFrac = Math.max(0, Math.min(1, (t - prevT) / tailSpanT));
-  return {
-    routeProgress: prevP + (1 - prevP) * tailFrac,
-    activeDwell: null,
+  // Keep transit brisk and responsive even on dense full-year tracks with dozens of stops
+  let extraSum = 0;
+  for (let i = 0; i < B; i++) extraSum += extra[i];
+  const maxExtraMass = B * (track.isPeriodTrack ? 1.7 : 1.9);
+  const extraScale = extraSum > maxExtraMass && extraSum > 0 ? maxExtraMass / extraSum : 1;
+
+  const cdf = new Array<number>(B + 1);
+  cdf[0] = 0;
+  for (let i = 0; i < B; i++) {
+    cdf[i + 1] = cdf[i] + 1 + extra[i] * extraScale;
+  }
+  const totalWeight = Math.max(1e-6, cdf[B]);
+  for (let i = 0; i <= B; i++) {
+    cdf[i] /= totalWeight;
+  }
+  cdf[B] = 1;
+
+  // Invert monotonic CDF into uniform lookup table u in [0, 1] -> routeProgress in [0, 1]
+  const W = 256;
+  const warpToRouteProgress = new Array<number>(W);
+  warpToRouteProgress[0] = 0;
+  warpToRouteProgress[W - 1] = 1;
+  let bin = 0;
+  for (let k = 1; k < W - 1; k++) {
+    const u = k / (W - 1);
+    while (bin < B - 1 && cdf[bin + 1] < u) {
+      bin++;
+    }
+    const c0 = cdf[bin];
+    const c1 = cdf[bin + 1];
+    const frac = c1 > c0 ? (u - c0) / (c1 - c0) : 0;
+    warpToRouteProgress[k] = (bin + Math.max(0, Math.min(1, frac))) / B;
+  }
+
+  const routeProgressToTimelineT = (p: number): number => {
+    const clamped = Math.max(0, Math.min(1, p));
+    const idxF = clamped * B;
+    const i0 = Math.min(B - 1, Math.floor(idxF));
+    const f = idxF - i0;
+    const travelFrac = cdf[i0] + (cdf[i0 + 1] - cdf[i0]) * f;
+    return TRAVEL_START_T + travelFrac * TRAVEL_SPAN_T;
   };
+
+  const stopReachTimelineT = new Map<string, number>();
+  const overnightGlowNodes: OvernightGlowNode[] = [];
+  const baseGlowSigmaT = track.isPeriodTrack ? 0.028 : 0.048;
+
+  for (const stop of track.stops) {
+    const reachT = routeProgressToTimelineT(stop.reachProgress);
+    stopReachTimelineT.set(stop.code, reachT);
+    if (stop.isOvernight) {
+      const hours = Math.max(9, stop.durationMin / 60);
+      const glowSigmaT = baseGlowSigmaT * Math.min(1.45, 0.85 + Math.log1p(hours) * 0.16);
+      overnightGlowNodes.push({
+        stopCode: stop.code,
+        reachT,
+        glowSigmaT,
+      });
+    }
+  }
+
+  const normalizedExtraRatio = (extraSum * extraScale) / B; // 0 .. ~1.9
+  const recommendedExtraMs = Math.round(
+    normalizedExtraRatio * (track.isPeriodTrack ? 2200 : 1900)
+  );
+
+  return {
+    warpToRouteProgress,
+    stopReachTimelineT,
+    overnightGlowNodes,
+    recommendedExtraMs,
+  };
+}
+
+/**
+ * Evaluates the stay-duration-modulated route progress (strictly increasing, zero pauses!)
+ * and smooth overnight callout glow intensities for a given timelineT in [0, 1].
+ */
+export function evaluateTimelineProgress(
+  plan: CinemaCameraPlan,
+  rawTimelineT: number
+): CinemaTimelineSample {
+  const t = Math.max(0, Math.min(1, rawTimelineT));
+
+  let routeProgress: number;
+  if (t <= TRAVEL_START_T) {
+    routeProgress = 0;
+  } else if (t >= TRAVEL_END_T) {
+    routeProgress = 1;
+  } else {
+    const u = (t - TRAVEL_START_T) / TRAVEL_SPAN_T;
+    const table = plan.warpToRouteProgress;
+    const idxF = u * (table.length - 1);
+    const i0 = Math.floor(idxF);
+    const i1 = Math.min(table.length - 1, i0 + 1);
+    const f = idxF - i0;
+    routeProgress = table[i0] + (table[i1] - table[i0]) * f;
+  }
+
+  const overnightGlows: Record<string, number> = {};
+  if (t > TRAVEL_START_T && t < TRAVEL_END_T + 0.05) {
+    for (const node of plan.overnightGlowNodes) {
+      const dist = (t - node.reachT) / node.glowSigmaT;
+      if (Math.abs(dist) < 2.6) {
+        const g = Math.exp(-0.5 * dist * dist);
+        if (g > 0.04) {
+          overnightGlows[node.stopCode] = Math.max(overnightGlows[node.stopCode] ?? 0, g);
+        }
+      }
+    }
+  }
+
+  return { routeProgress, overnightGlows };
 }
 
 /**
@@ -247,94 +331,10 @@ function maxSafeZoomForDelta(
 }
 
 /**
- * Selects chronologically spaced overnight stay dwell events along the travel timeline
- * so the animation briefly pauses and smoothly centers the screen on each overnight stay.
- */
-function buildOvernightDwells(
-  track: AnimatedOutingTrack,
-  overviewZoom: number,
-  maxFollowZoom: number
-): OvernightDwellEvent[] {
-  const rawOvernight = track.stops
-    .filter((s) => s.isOvernight)
-    .sort((a, b) => a.reachProgress - b.reachProgress);
-
-  if (rawOvernight.length === 0) return [];
-
-  // Deduplicate stops that occur nearly at the same progress (< 2.5% apart) and cap total count for crisp pacing
-  const selected: typeof rawOvernight = [];
-  for (const s of rawOvernight) {
-    const p = Math.max(0.05, Math.min(0.95, s.reachProgress));
-    const prev = selected[selected.length - 1];
-    if (prev && Math.abs(p - Math.max(0.05, Math.min(0.95, prev.reachProgress))) < 0.025) {
-      if (s.durationMin > prev.durationMin) {
-        selected[selected.length - 1] = s;
-      }
-    } else {
-      selected.push(s);
-    }
-  }
-
-  // On huge full-year tracks with > 8 overnight destinations, prioritize longest stays while preserving chronological order
-  let capped = selected;
-  if (capped.length > 8) {
-    const topCodes = new Set(
-      [...capped]
-        .sort((a, b) => b.durationMin - a.durationMin)
-        .slice(0, 8)
-        .map((s) => s.code)
-    );
-    capped = capped.filter((s) => topCodes.has(s.code));
-  }
-
-  const maxDwellBudgetT = track.isPeriodTrack ? 0.24 : 0.22;
-  const perDwellT = Math.min(track.isPeriodTrack ? 0.048 : 0.082, maxDwellBudgetT / capped.length);
-  const activeTravelT = TRAVEL_SPAN_T - perDwellT * capped.length;
-
-  const dwellZoom = Math.min(
-    10.8,
-    Math.max(maxFollowZoom, overviewZoom + Math.min(2.4, Math.max(1.1, (10.2 - overviewZoom) * 0.56)))
-  );
-
-  const dwells: OvernightDwellEvent[] = [];
-  let accumDwellT = 0;
-
-  for (const stop of capped) {
-    const p = Math.max(0.05, Math.min(0.95, stop.reachProgress));
-    const dwellStartT = TRAVEL_START_T + p * activeTravelT + accumDwellT;
-    const dwellEndT = dwellStartT + perDwellT;
-    accumDwellT += perDwellT;
-
-    const overnightStay =
-      stop.stays.find((st) => st.isOvernight) ??
-      stop.stays[0] ?? {
-        startMs: track.startMs,
-        endMs: track.endMs,
-      };
-
-    dwells.push({
-      stopCode: stop.code,
-      shortLabel: stop.shortLabel,
-      center: stop.center,
-      reachProgress: p,
-      dwellStartT,
-      dwellEndT,
-      stayStartMs: overnightStay.startMs,
-      stayEndMs: overnightStay.endMs,
-      mx: lngToMercatorX(stop.center.lng),
-      my: latToMercatorY(stop.center.lat),
-      dwellZoom,
-    });
-  }
-
-  return dwells;
-}
-
-/**
  * Pre-computes a zero-phase Gaussian-smoothed cinema camera trajectory with:
  * 1. Opening full overview (all visited municipalities visible)
  * 2. Smooth zoomed aerial follow with safe-frame containment (never clips destinations)
- * 3. Smooth screen-centered brief pauses ("宿泊") at every overnight stay location
+ * 3. Continuous stay-duration speed modulation (naturally slower on overnight & half-day stays, no hard pause)
  * 4. Closing pullback to full overview.
  */
 export function buildCinemaCameraPlan(
@@ -352,7 +352,10 @@ export function buildCinemaCameraPlan(
 
   const zoomHeadroom = Math.max(0.45, Math.min(2.3, (10.4 - overview.zoom) * 0.52));
   const maxFollowZoom = Math.min(10.8, overview.zoom + zoomHeadroom);
-  const flightFollowZoom = Math.min(maxFollowZoom, overview.zoom + Math.min(0.85, zoomHeadroom * 0.42));
+  const flightFollowZoom = Math.min(
+    maxFollowZoom,
+    overview.zoom + Math.min(0.85, zoomHeadroom * 0.42)
+  );
 
   const overviewMx = lngToMercatorX(overview.lng);
   const overviewMy = latToMercatorY(overview.lat);
@@ -425,12 +428,25 @@ export function buildCinemaCameraPlan(
     };
   }
 
-  const dwells = buildOvernightDwells(track, overview.zoom, maxFollowZoom);
+  const { warpToRouteProgress, stopReachTimelineT, overnightGlowNodes, recommendedExtraMs } =
+    buildDurationTimeWarp(track);
+
   const followPitch = Math.min(46, overview.pitch + 6);
   const followBearing = overview.bearing - 2;
 
+  const evalRouteAtT = (t: number): number => {
+    if (t <= TRAVEL_START_T) return 0;
+    if (t >= TRAVEL_END_T) return 1;
+    const u = (t - TRAVEL_START_T) / TRAVEL_SPAN_T;
+    const idxF = u * (warpToRouteProgress.length - 1);
+    const i0 = Math.floor(idxF);
+    const i1 = Math.min(warpToRouteProgress.length - 1, i0 + 1);
+    const f = idxF - i0;
+    return warpToRouteProgress[i0] + (warpToRouteProgress[i1] - warpToRouteProgress[i0]) * f;
+  };
+
   // Pre-compute M = 240 uniform timelineT samples (0..1) combining opening overview,
-  // smooth follow, screen-centered overnight dwells, closing overview, and safe-frame zoom smoothing!
+  // smooth follow, closing overview, and safe-frame zoom smoothing in timeline space
   const M = 240;
   const tMx = new Array<number>(M);
   const tMy = new Array<number>(M);
@@ -438,11 +454,10 @@ export function buildCinemaCameraPlan(
   const tBearing = new Array<number>(M);
   const tDesiredZoom = new Array<number>(M);
   const tStrictSafeZoom = new Array<number>(M);
-  const rampT = 0.06;
 
   for (let k = 0; k < M; k++) {
     const t = k / (M - 1);
-    const { routeProgress } = evaluateTimelineWithDwells(dwells, t);
+    const routeProgress = evalRouteAtT(t);
 
     let followWeight = 0;
     if (t <= 0.04) {
@@ -474,34 +489,11 @@ export function buildCinemaCameraPlan(
     const s0 = samples[i0];
     const s1 = samples[i1];
 
-    let fMx = s0.mx + (s1.mx - s0.mx) * f;
-    let fMy = s0.my + (s1.my - s0.my) * f;
-    let fZoom = s0.zoom + (s1.zoom - s0.zoom) * f;
+    const fMx = s0.mx + (s1.mx - s0.mx) * f;
+    const fMy = s0.my + (s1.my - s0.my) * f;
+    const fZoom = s0.zoom + (s1.zoom - s0.zoom) * f;
     const orbMx = s0.rawMx + (s1.rawMx - s0.rawMx) * f;
     const orbMy = s0.rawMy + (s1.rawMy - s0.rawMy) * f;
-
-    let maxDwellWeight = 0;
-    let bestDwell: OvernightDwellEvent | null = null;
-    for (const d of dwells) {
-      let w = 0;
-      if (t >= d.dwellStartT && t <= d.dwellEndT) {
-        w = 1;
-      } else if (t >= d.dwellStartT - rampT && t < d.dwellStartT) {
-        w = smootherstep((t - (d.dwellStartT - rampT)) / rampT);
-      } else if (t > d.dwellEndT && t <= d.dwellEndT + rampT) {
-        w = 1 - smootherstep((t - d.dwellEndT) / rampT);
-      }
-      if (w > maxDwellWeight) {
-        maxDwellWeight = w;
-        bestDwell = d;
-      }
-    }
-
-    if (bestDwell && maxDwellWeight > 0) {
-      fMx = fMx + (bestDwell.mx - fMx) * maxDwellWeight;
-      fMy = fMy + (bestDwell.my - fMy) * maxDwellWeight;
-      fZoom = fZoom + (bestDwell.dwellZoom - fZoom) * maxDwellWeight;
-    }
 
     const mx = overviewMx + (fMx - overviewMx) * followWeight;
     const my = overviewMy + (fMy - overviewMy) * followWeight;
@@ -509,16 +501,8 @@ export function buildCinemaCameraPlan(
 
     const orbDx = Math.abs(orbMx - mx);
     const orbDy = Math.abs(orbMy - my);
-    const guardDx =
-      bestDwell && maxDwellWeight > 0
-        ? Math.max(orbDx, Math.abs(bestDwell.mx - mx) * maxDwellWeight)
-        : orbDx;
-    const guardDy =
-      bestDwell && maxDwellWeight > 0
-        ? Math.max(orbDy, Math.abs(bestDwell.my - my) * maxDwellWeight)
-        : orbDy;
+    const safeZ = maxSafeZoomForDelta(orbDx, orbDy, vw, vh);
 
-    const safeZ = maxSafeZoomForDelta(guardDx, guardDy, vw, vh);
     tMx[k] = mx;
     tMy[k] = my;
     tPitch[k] = overview.pitch + (followPitch - overview.pitch) * followWeight;
@@ -527,7 +511,7 @@ export function buildCinemaCameraPlan(
     tStrictSafeZoom[k] = Math.max(overview.zoom, Math.min(desiredZ, safeZ));
   }
 
-  // Rolling minimum + Gaussian smooth in timelineT space so zoom smoothly anticipates fast transitions with zero pops!
+  // Rolling minimum + Gaussian smooth in timelineT space so zoom stays silky smooth with zero pops
   const tEnv = new Array<number>(M);
   const tEnvRadius = 7;
   for (let k = 0; k < M; k++) {
@@ -563,7 +547,10 @@ export function buildCinemaCameraPlan(
 
   return {
     overview,
-    dwells,
+    warpToRouteProgress,
+    stopReachTimelineT,
+    overnightGlowNodes,
+    recommendedExtraMs,
     timelineSamples,
     viewportWidth: vw,
     viewportHeight: vh,
@@ -571,15 +558,15 @@ export function buildCinemaCameraPlan(
 }
 
 /**
- * Evaluates the deterministic cinema camera pose, route progress (with overnight pauses!),
- * and active overnight dwell metadata for any timelineT in [0, 1] in O(1) time.
+ * Evaluates the deterministic cinema camera pose, stay-duration-modulated route progress,
+ * and overnight callout glow intensities for any timelineT in [0, 1] in O(1) time.
  */
 export function sampleCinemaCamera(
   plan: CinemaCameraPlan,
   rawTimelineT: number
 ): CinemaCameraSample {
   const t = Math.max(0, Math.min(1, rawTimelineT));
-  const { routeProgress, activeDwell } = evaluateTimelineWithDwells(plan.dwells, t);
+  const { routeProgress, overnightGlows } = evaluateTimelineProgress(plan, t);
 
   let phase: CinemaCameraSample['phase'] = 'follow';
   if (t < 0.16) {
@@ -593,7 +580,7 @@ export function sampleCinemaCamera(
       pose: { ...plan.overview },
       routeProgress,
       phase,
-      activeDwell: null,
+      overnightGlows,
     };
   }
 
@@ -615,6 +602,6 @@ export function sampleCinemaCamera(
     },
     routeProgress,
     phase,
-    activeDwell,
+    overnightGlows,
   };
 }

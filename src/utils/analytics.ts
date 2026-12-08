@@ -640,12 +640,15 @@ export function detectAllTrips(
   thresholdKm: number,
   customNames: Record<string, string>,
   workBases?: WorkBaseInfo[],
-  excludedMuniCodes: string[] = []
+  excludedMuniCodes: string[] = [],
+  options?: { includeWorkVisits?: boolean }
 ): DetectedTrip[] {
   if (!homeBase || data.visits.length === 0) return [];
 
-  const resolvedWorkBases = workBases ?? detectWorkBases(data, homeBase);
-  const excludedSet = excludedMuniCodes.length > 0 ? new Set(excludedMuniCodes) : null;
+  const includeWorkVisits = options?.includeWorkVisits === true;
+  const resolvedWorkBases = includeWorkVisits ? [] : (workBases ?? detectWorkBases(data, homeBase));
+  const excludedSet =
+    !includeWorkVisits && excludedMuniCodes.length > 0 ? new Set(excludedMuniCodes) : null;
 
   // Track dates on which the user visited a workplace (to also filter nearby lunches/errands on workdays)
   const workVisitDates = new Set<string>();
@@ -667,7 +670,8 @@ export function detectAllTrips(
 
   const awayVisits: AwayVisit[] = [];
   for (const v of data.visits) {
-    if (v.semanticType === 'home' || v.semanticType === 'work') continue;
+    if (v.semanticType === 'home') continue;
+    if (!includeWorkVisits && v.semanticType === 'work') continue;
     if (v.durationMin < MIN_STAY_DURATION_MIN) continue;
 
     // Exclude auto-detected workplace buildings (<= 0.8 km anytime) AND nearby workday lunches/stations (<= 2.2 km)

@@ -672,6 +672,118 @@ function extractRawLegsForTrip(
   return stitched;
 }
 
+/**
+ * Finds the exact point on segment A -> B that crosses `radiusKm` from `center`
+ * using 10-step binary search (~1m accuracy).
+ */
+function findCircleCrossingPoint(
+  a: [number, number],
+  b: [number, number],
+  center: LatLng,
+  radiusKm: number
+): [number, number] {
+  const aInside = haversineKm(center, { lat: a[1], lng: a[0] }) < radiusKm;
+  let lo = 0;
+  let hi = 1;
+  for (let iter = 0; iter < 10; iter++) {
+    const mid = (lo + hi) * 0.5;
+    const lng = a[0] + (b[0] - a[0]) * mid;
+    const lat = a[1] + (b[1] - a[1]) * mid;
+    const midInside = haversineKm(center, { lat, lng }) < radiusKm;
+    if (midInside === aInside) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const t = aInside ? hi : lo;
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+}
+
+/**
+ * Clips a polyline so that every vertex inside `radiusKm` of `center` is hidden,
+ * cleanly splitting into outside sub-polylines starting/ending right on the circle boundary.
+ */
+export function clipPolylineOutsideRadius(
+  coords: [number, number][],
+  center: LatLng,
+  radiusKm: number
+): [number, number][][] {
+  if (coords.length < 2 || radiusKm <= 0) {
+    return coords.length >= 2 ? [coords] : [];
+  }
+
+  const segments: [number, number][][] = [];
+  let current: [number, number][] = [];
+
+  const isInside = (pt: [number, number]) =>
+    haversineKm(center, { lat: pt[1], lng: pt[0] }) < radiusKm;
+
+  let prevPt = coords[0];
+  let prevIn = isInside(prevPt);
+  if (!prevIn) {
+    current.push(prevPt);
+  }
+
+  for (let i = 1; i < coords.length; i++) {
+    const pt = coords[i];
+    const currIn = isInside(pt);
+
+    if (!prevIn && !currIn) {
+      current.push(pt);
+    } else if (!prevIn && currIn) {
+      const boundary = findCircleCrossingPoint(prevPt, pt, center, radiusKm);
+      current.push(boundary);
+      if (current.length >= 2) {
+        segments.push(current);
+      }
+      current = [];
+    } else if (prevIn && !currIn) {
+      const boundary = findCircleCrossingPoint(prevPt, pt, center, radiusKm);
+      current = [boundary, pt];
+    }
+
+    prevPt = pt;
+    prevIn = currIn;
+  }
+
+  if (current.length >= 2) {
+    segments.push(current);
+  }
+
+  return segments;
+}
+
+function clipRawLegsOutsideRadius(
+  rawLegs: RawLeg[],
+  homeBase: LatLng,
+  radiusKm: number
+): RawLeg[] {
+  if (radiusKm <= 0) return rawLegs;
+
+  const clipped: RawLeg[] = [];
+  for (const leg of rawLegs) {
+    const pieces = clipPolylineOutsideRadius(leg.coords, homeBase, radiusKm);
+    if (pieces.length === 0) continue;
+    if (pieces.length === 1) {
+      clipped.push({ ...leg, coords: pieces[0] });
+    } else {
+      const spanMs = Math.max(60_000, leg.endMs - leg.startMs);
+      for (let i = 0; i < pieces.length; i++) {
+        const f0 = i / pieces.length;
+        const f1 = (i + 1) / pieces.length;
+        clipped.push({
+          ...leg,
+          coords: pieces[i],
+          startMs: Math.round(leg.startMs + spanMs * f0),
+          endMs: Math.round(leg.startMs + spanMs * f1),
+        });
+      }
+    }
+  }
+  return clipped;
+}
+
 function finalizeTrack(
   trackId: string,
   title: string,
@@ -680,8 +792,22 @@ function finalizeTrack(
   outingCount: number,
   rawLegs: RawLeg[],
   municipalities: TripMunicipalitySummary[],
-  homeBase: HomeBaseInfo | null
+  homeBase: HomeBaseInfo | null,
+  maskHomeRadiusKm = 0
 ): AnimatedOutingTrack {
+  const maskActive = Boolean(homeBase && maskHomeRadiusKm > 0);
+  const maskedLegs =
+    maskActive && homeBase
+      ? clipRawLegsOutsideRadius(rawLegs, homeBase, maskHomeRadiusKm)
+      : rawLegs;
+  const effectiveLegs = maskedLegs.length > 0 ? maskedLegs : rawLegs;
+
+  const effectiveMunis =
+    maskActive && homeBase
+      ? municipalities.filter((m) => haversineKm(homeBase, m.center) >= maskHomeRadiusKm)
+      : municipalities;
+  const finalMunis = effectiveMunis.length > 0 ? effectiveMunis : municipalities;
+
   let totalLengthKm = 0;
   let minLng = Infinity;
   let maxLng = -Infinity;
@@ -695,12 +821,12 @@ function finalizeTrack(
     if (lat > maxLat) maxLat = lat;
   };
 
-  if (homeBase) {
+  if (homeBase && !maskActive) {
     extendBounds(homeBase.lng, homeBase.lat);
   }
 
   const legs: TrackLeg[] = [];
-  for (const raw of rawLegs) {
+  for (const raw of effectiveLegs) {
     const cumLengths: number[] = [0];
     let legLen = 0;
     for (let i = 0; i < raw.coords.length; i++) {
@@ -733,7 +859,7 @@ function finalizeTrack(
     });
   }
 
-  const stops: TrackStop[] = municipalities.map((m) => {
+  const stops: TrackStop[] = finalMunis.map((m) => {
     extendBounds(m.center.lng, m.center.lat);
     if (m.isDomestic) {
       const muniBounds = getMunicipalityBounds(m.code);
@@ -770,15 +896,17 @@ function finalizeTrack(
     };
   });
 
+  const privacySuffix = maskActive ? `-priv${Math.round(maskHomeRadiusKm)}` : '';
+
   return {
-    trackId,
+    trackId: `${trackId}${privacySuffix}`,
     title,
     subtitle,
     isPeriodTrack,
     outingCount,
     legs,
     stops,
-    municipalities,
+    municipalities: finalMunis,
     totalLengthKm,
     bounds: [
       [minLng, minLat],
@@ -794,7 +922,8 @@ function finalizeTrack(
  */
 export function buildOutingRouteTrack(
   trip: DetectedTrip,
-  homeBase: HomeBaseInfo | null
+  homeBase: HomeBaseInfo | null,
+  maskHomeRadiusKm = 0
 ): AnimatedOutingTrack {
   const rawLegs = extractRawLegsForTrip(trip, homeBase);
   return finalizeTrack(
@@ -805,7 +934,8 @@ export function buildOutingRouteTrack(
     1,
     rawLegs,
     trip.municipalities,
-    homeBase
+    homeBase,
+    maskHomeRadiusKm
   );
 }
 
@@ -815,7 +945,8 @@ export function buildOutingRouteTrack(
 export function buildPeriodOutingTrack(
   trips: DetectedTrip[],
   homeBase: HomeBaseInfo | null,
-  periodTitle: string
+  periodTitle: string,
+  maskHomeRadiusKm = 0
 ): AnimatedOutingTrack | null {
   if (trips.length === 0) return null;
 
@@ -852,14 +983,15 @@ export function buildPeriodOutingTrack(
   );
 
   return finalizeTrack(
-    `period-${first.startDate}-${last.endDate}-${chronological.length}`,
+    `period-${periodTitle}-${first.startDate}-${last.endDate}-${chronological.length}`,
     periodTitle,
     `${formatDateRangeJP(first.startDate, last.endDate)} · おでかけ ${chronological.length}回`,
     true,
     chronological.length,
     allRawLegs,
     municipalities,
-    homeBase
+    homeBase,
+    maskHomeRadiusKm
   );
 }
 
@@ -884,13 +1016,19 @@ export function buildFullTrackGeoJson(track: AnimatedOutingTrack): GeoJSON.Featu
   };
 }
 
+export interface CinemaFrameTiming {
+  timelineT: number;
+  stopReachTimelineT?: Map<string, number>;
+}
+
 /**
  * High-speed 60fps cinema frame sampler returning smoothed completed segments,
  * a luminous comet tail trailing behind the head orb, live timestamp, distance, and stop ripples.
  */
 export function sampleCinemaFrame(
   track: AnimatedOutingTrack,
-  rawProgress: number
+  rawProgress: number,
+  timing?: CinemaFrameTiming
 ): CinemaFrameSample {
   const progress = Math.max(0, Math.min(1, rawProgress));
   const targetKm = track.totalLengthKm * progress;
@@ -1005,8 +1143,19 @@ export function sampleCinemaFrame(
 
   const rippleDuration = 0.085;
   const fadeInSpan = 0.018;
-  const holdSpan = track.isPeriodTrack ? 0.085 : 0.145;
-  const fadeOutSpan = track.isPeriodTrack ? 0.055 : 0.075;
+  const holdSpan = track.isPeriodTrack ? 0.075 : 0.125;
+  const fadeOutSpan = track.isPeriodTrack ? 0.05 : 0.068;
+
+  const hasTimelineT = timing !== undefined && Number.isFinite(timing.timelineT);
+  const timelineT = hasTimelineT ? Math.max(0, Math.min(1, timing!.timelineT)) : 0;
+  // Guarantee every non-overnight pin & callout completely fades out before the closing overview settles!
+  const closingFade = hasTimelineT
+    ? timelineT <= 0.81
+      ? 1
+      : Math.max(0, 1 - (timelineT - 0.81) / 0.075)
+    : progress <= 0.92
+      ? 1
+      : Math.max(0, 1 - (progress - 0.92) / 0.08);
 
   const stopStates: CinemaStopState[] = track.stops.map((stop) => {
     const triggerAt = Math.max(0.01, stop.reachProgress - 0.012);
@@ -1020,16 +1169,40 @@ export function sampleCinemaFrame(
     if (stop.isOvernight) {
       // Overnight stays remain permanently visible once reached (and their orange pin is always shown!)
       visibilityAlpha = reached ? Math.min(1, 0.28 + sinceReach / fadeInSpan) : 0;
-    } else if (reached) {
-      // Non-overnight stops appear while zoomed in during playback, hold briefly, then smoothly fade out
-      if (sinceReach < fadeInSpan) {
-        visibilityAlpha = Math.max(0, sinceReach / fadeInSpan);
-      } else if (sinceReach < fadeInSpan + holdSpan) {
-        visibilityAlpha = 1;
-      } else if (sinceReach < fadeInSpan + holdSpan + fadeOutSpan) {
-        visibilityAlpha = 1 - (sinceReach - fadeInSpan - holdSpan) / fadeOutSpan;
+    } else if (reached && closingFade > 0.001) {
+      if (hasTimelineT) {
+        const reachT =
+          timing!.stopReachTimelineT?.get(stop.code) ?? 0.06 + stop.reachProgress * 0.8;
+        const triggerT = Math.max(0.055, reachT - 0.008);
+        const elapsedT = Math.max(0, timelineT - triggerT);
+        const fadeInT = 0.015;
+        const baseHoldT = track.isPeriodTrack ? 0.058 : 0.085;
+        const stayBonusT = Math.min(0.032, stop.durationMin / 1400);
+        const holdT = baseHoldT + stayBonusT;
+        const fadeOutT = 0.048;
+
+        if (elapsedT < fadeInT) {
+          visibilityAlpha = Math.max(0, elapsedT / fadeInT);
+        } else if (elapsedT < fadeInT + holdT) {
+          visibilityAlpha = 1;
+        } else if (elapsedT < fadeInT + holdT + fadeOutT) {
+          visibilityAlpha = 1 - (elapsedT - fadeInT - holdT) / fadeOutT;
+        } else {
+          visibilityAlpha = 0;
+        }
+        visibilityAlpha *= closingFade;
       } else {
-        visibilityAlpha = 0;
+        // Fallback when called without timelineT: still guarantees 0 at progress === 1
+        if (sinceReach < fadeInSpan) {
+          visibilityAlpha = Math.max(0, sinceReach / fadeInSpan);
+        } else if (sinceReach < fadeInSpan + holdSpan) {
+          visibilityAlpha = 1;
+        } else if (sinceReach < fadeInSpan + holdSpan + fadeOutSpan) {
+          visibilityAlpha = 1 - (sinceReach - fadeInSpan - holdSpan) / fadeOutSpan;
+        } else {
+          visibilityAlpha = 0;
+        }
+        visibilityAlpha *= closingFade;
       }
     }
 

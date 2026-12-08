@@ -25,6 +25,7 @@ import {
 import {
   buildCurvedArc,
   buildDistanceCircleGeoJson,
+  clipPolylineOutsideRadius,
 } from '../utils/routeAnimation';
 
 maplibregl.setWorkerUrl(maplibreWorkerUrl);
@@ -35,6 +36,7 @@ interface OutingMapViewProps {
   trips: DetectedTrip[];
   outingAreas: OutingAreaSummary[];
   homeBase: HomeBaseInfo | null;
+  hideHomeVicinity: boolean;
   thresholdKm: number;
   selectedAreaCode: string | null;
   periodPlayLabel: string;
@@ -139,6 +141,7 @@ export function OutingMapView({
   trips,
   outingAreas,
   homeBase,
+  hideHomeVicinity,
   thresholdKm,
   selectedAreaCode,
   periodPlayLabel,
@@ -158,13 +161,14 @@ export function OutingMapView({
   const [mapError, setMapError] = useState<string | null>(null);
 
   const homeRingGeo = useMemo(
-    () => (homeBase ? buildDistanceCircleGeoJson(homeBase, thresholdKm) : EMPTY_FC),
-    [homeBase, thresholdKm]
+    () =>
+      homeBase && !hideHomeVicinity ? buildDistanceCircleGeoJson(homeBase, thresholdKm) : EMPTY_FC,
+    [homeBase, hideHomeVicinity, thresholdKm]
   );
 
   const homePointGeo = useMemo<GeoJSON.FeatureCollection>(
     () =>
-      homeBase
+      homeBase && !hideHomeVicinity
         ? {
             type: 'FeatureCollection',
             features: [
@@ -176,7 +180,7 @@ export function OutingMapView({
             ],
           }
         : EMPTY_FC,
-    [homeBase]
+    [homeBase, hideHomeVicinity]
   );
 
   const overviewGeo = useMemo(() => {
@@ -227,6 +231,21 @@ export function OutingMapView({
         }),
     };
 
+    const pushRouteCoords = (coords: [number, number][], color: string, isFlight: boolean) => {
+      const pieces =
+        homeBase && hideHomeVicinity
+          ? clipPolylineOutsideRadius(coords, homeBase, 5)
+          : [coords];
+      for (const piece of pieces) {
+        if (piece.length < 2) continue;
+        routeFeatures.push({
+          type: 'Feature',
+          properties: { color, isFlight },
+          geometry: { type: 'LineString', coordinates: piece },
+        });
+      }
+    };
+
     const routeFeatures: GeoJSON.Feature[] = [];
     for (const trip of trips.slice(0, 120)) {
       if (trip.activities.length > 0) {
@@ -243,33 +262,17 @@ export function OutingMapView({
                     [act.end.lng, act.end.lat] as [number, number],
                   ];
           const meta = TRANSPORT_META[act.mode];
-          routeFeatures.push({
-            type: 'Feature',
-            properties: {
-              color: meta.color,
-              isFlight: act.mode === 'flight',
-            },
-            geometry: { type: 'LineString', coordinates: coords },
-          });
+          pushRouteCoords(coords, meta.color, act.mode === 'flight');
         }
       } else if (homeBase) {
-        routeFeatures.push({
-          type: 'Feature',
-          properties: {
-            color: '#0f766e',
-            isFlight: trip.maxDistanceFromHomeKm > 450,
-          },
-          geometry: {
-            type: 'LineString',
-            coordinates:
-              trip.maxDistanceFromHomeKm > 450
-                ? buildCurvedArc(homeBase, trip.center, 28)
-                : [
-                    [homeBase.lng, homeBase.lat],
-                    [trip.center.lng, trip.center.lat],
-                  ],
-          },
-        });
+        const isFlight = trip.maxDistanceFromHomeKm > 450;
+        const coords: [number, number][] = isFlight
+          ? buildCurvedArc(homeBase, trip.center, 28)
+          : [
+              [homeBase.lng, homeBase.lat],
+              [trip.center.lng, trip.center.lat],
+            ];
+        pushRouteCoords(coords, '#0f766e', isFlight);
       }
     }
 
@@ -278,7 +281,7 @@ export function OutingMapView({
       bubbles,
       routes: { type: 'FeatureCollection' as const, features: routeFeatures },
     };
-  }, [outingAreas, trips, homeBase, selectedAreaCode]);
+  }, [outingAreas, trips, homeBase, hideHomeVicinity, selectedAreaCode]);
 
   const outingAreasByCodeRef = useRef<Map<string, OutingAreaSummary>>(new Map());
   useEffect(() => {
@@ -687,12 +690,14 @@ export function OutingMapView({
     }
     for (const trip of trips.slice(0, 120)) {
       b.extend([trip.center.lng, trip.center.lat]);
-      for (const act of trip.activities) {
-        if (act.start) b.extend([act.start.lng, act.start.lat]);
-        if (act.end) b.extend([act.end.lng, act.end.lat]);
+      if (!hideHomeVicinity) {
+        for (const act of trip.activities) {
+          if (act.start) b.extend([act.start.lng, act.start.lat]);
+          if (act.end) b.extend([act.end.lng, act.end.lat]);
+        }
       }
     }
-    if (homeBase && (outingAreas.length > 0 || trips.length > 0)) {
+    if (homeBase && !hideHomeVicinity && (outingAreas.length > 0 || trips.length > 0)) {
       b.extend([homeBase.lng, homeBase.lat]);
     }
 
@@ -729,7 +734,7 @@ export function OutingMapView({
           duration: isFirstFit ? 0 : 700,
         });
       }
-    } else if (homeBase) {
+    } else if (homeBase && !hideHomeVicinity) {
       hasInitialFitRef.current = true;
       const target = {
         center: [homeBase.lng, homeBase.lat] as [number, number],
@@ -743,7 +748,7 @@ export function OutingMapView({
         map.flyTo({ ...target, duration: 650 });
       }
     }
-  }, [outingAreas, trips, homeBase, styleLoadedTick]);
+  }, [outingAreas, trips, homeBase, hideHomeVicinity, styleLoadedTick]);
 
   return (
     <section className="map-stage outing-map-stage" aria-label="おでかけ全体マップ">
@@ -769,14 +774,16 @@ export function OutingMapView({
             <Sparkles size={14} aria-hidden="true" />
             市区町村ハイライト
           </button>
-          <button
-            id="map-toggle-ring"
-            type="button"
-            className={`filter-chip ${showThresholdRing ? 'active' : ''}`}
-            onClick={() => setShowThresholdRing((v) => !v)}
-          >
-            自宅から{thresholdKm}km圏
-          </button>
+          {!hideHomeVicinity && (
+            <button
+              id="map-toggle-ring"
+              type="button"
+              className={`filter-chip ${showThresholdRing ? 'active' : ''}`}
+              onClick={() => setShowThresholdRing((v) => !v)}
+            >
+              自宅から{thresholdKm}km圏
+            </button>
+          )}
           <button
             id="map-toggle-lock"
             type="button"

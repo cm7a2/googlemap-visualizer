@@ -407,19 +407,19 @@ export async function exportTrajectoryVideo({
       : null;
 
     // Full 3-phase cinema duration scaled cleanly by chosen playback speed (0.5x / 0.75x / 1x / 2x)
-    const dwellExtraMs = cameraPlan.dwells.length * (track.isPeriodTrack ? 500 : 850);
     const baseTotalMs =
       (durationMs ??
         (track.isPeriodTrack
           ? Math.min(15000, Math.max(9800, 6800 + track.outingCount * 540))
-          : 8400)) + dwellExtraMs;
+          : 8200)) + cameraPlan.recommendedExtraMs;
     const safeSpeed = Math.max(0.4, Math.min(2.5, speed || 1));
     const totalMs = Math.min(30000, Math.max(4000, Math.round(baseTotalMs / safeSpeed)));
 
     const drawCompositeFrame = (
+      timelineT: number,
       routeProgress: number,
       clockMs: number,
-      activeDwell: ReturnType<typeof sampleCinemaCamera>['activeDwell']
+      overnightGlows: Record<string, number>
     ) => {
       ctx.fillStyle = isDark ? '#0b1220' : '#eaeff3';
       ctx.fillRect(0, 0, outW, outH);
@@ -434,18 +434,10 @@ export async function exportTrajectoryVideo({
         ctx.fillRect(0, 0, outW, outH);
       }
 
-      const rawFrame = sampleCinemaFrame(track, routeProgress);
-      const frame = activeDwell
-        ? {
-            ...rawFrame,
-            currentTimeMs:
-              activeDwell.stayStartMs +
-              (activeDwell.stayEndMs - activeDwell.stayStartMs) * activeDwell.dwellProgress,
-            currentAreaLabel:
-              track.stops.find((s) => s.code === activeDwell.stopCode)?.fullLabel ??
-              rawFrame.currentAreaLabel,
-          }
-        : rawFrame;
+      const frame = sampleCinemaFrame(track, routeProgress, {
+        timelineT,
+        stopReachTimelineT: cameraPlan.stopReachTimelineT,
+      });
 
       drawGlowingTrajectory({
         ctx,
@@ -459,14 +451,14 @@ export async function exportTrajectoryVideo({
         clockMs,
         scaleFactor,
         fixedCalloutOffsets,
-        activeOvernightDwell: activeDwell,
+        overnightGlows,
       });
 
       drawVideoHudOverlay(ctx, outW, outH, track, frame);
     };
 
     // Paint initial overview frame before attaching captureStream so first frame is never blank
-    drawCompositeFrame(0, 0, null);
+    drawCompositeFrame(0, 0, 0, {});
 
     stream = outCanvas.captureStream(30);
     const started = createAndStartRecorder(stream, candidates);
@@ -533,7 +525,12 @@ export async function exportTrajectoryVideo({
         await nextAnimationFrame();
       }
 
-      drawCompositeFrame(camSample.routeProgress, performance.now() - startWallMs, camSample.activeDwell);
+      drawCompositeFrame(
+        timelineT,
+        camSample.routeProgress,
+        performance.now() - startWallMs,
+        camSample.overnightGlows
+      );
 
       const pct = Math.min(99, Math.round(timelineT * 100));
       if (pct !== lastReportedPct) {

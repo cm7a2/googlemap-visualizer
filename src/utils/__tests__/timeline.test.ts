@@ -14,13 +14,17 @@ import {
   lngToMercatorX,
   sampleCinemaCamera,
 } from '../cinemaCamera';
-import { computeStableCalloutPlacements } from '../cinemaCanvasRenderer';
-import { parseLatLng } from '../geo';
+import {
+  computeStableCalloutPlacements,
+  resolveVisibleCalloutOverlaps,
+} from '../cinemaCanvasRenderer';
+import { haversineKm, parseLatLng } from '../geo';
 import { getMunicipalityBounds, lookupMunicipality } from '../municipalityLookup';
 import {
   buildDistanceCircleGeoJson,
   buildOutingRouteTrack,
   buildPeriodOutingTrack,
+  clipPolylineOutsideRadius,
   sampleCinemaFrame,
   sampleTrackAtProgress,
   sanitizeLegWaypoints,
@@ -742,31 +746,136 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(overnightStop!.stays[0].endMs).toBeGreaterThan(overnightStop!.stays[0].startMs);
 
     // Right after dayStop arrival -> clearly visible
-    const frameAtDay = sampleCinemaFrame(yearTrack, Math.min(1, dayStop!.reachProgress + 0.03));
+    const dayReachT = plan.stopReachTimelineT.get(dayStop!.code)!;
+    const frameAtDay = sampleCinemaFrame(yearTrack, Math.min(1, dayStop!.reachProgress + 0.025), {
+      timelineT: Math.min(0.8, dayReachT + 0.02),
+      stopReachTimelineT: plan.stopReachTimelineT,
+    });
     const dayStateVisible = frameAtDay.stopStates.find((s) => s.code === dayStop!.code);
     expect(dayStateVisible?.visibilityAlpha).toBeGreaterThan(0.8);
 
-    // At the end of the track -> dayStop has smoothly faded out to 0 while overnightStop stays permanently visible at 1!
-    const frameEnd = sampleCinemaFrame(yearTrack, 1.0);
-    const dayStateEnd = frameEnd.stopStates.find((s) => s.code === dayStop!.code);
-    const overnightStateEnd = frameEnd.stopStates.find((s) => s.code === overnightStop!.code);
-    expect(dayStateEnd?.visibilityAlpha).toBe(0);
-    expect(overnightStateEnd?.visibilityAlpha).toBe(1);
+    // At the end of the track (closing overview) -> EVERY non-overnight stop has faded completely to 0
+    // while ALL overnight stays stay permanently visible at 1!
+    const frameEnd = sampleCinemaFrame(yearTrack, 1.0, {
+      timelineT: 0.95,
+      stopReachTimelineT: plan.stopReachTimelineT,
+    });
+    for (const s of frameEnd.stopStates) {
+      if (s.isOvernight) {
+        expect(s.visibilityAlpha).toBe(1);
+      } else {
+        expect(s.visibilityAlpha).toBe(0);
+      }
+    }
 
-    // Overnight dwell choreography: pauses routeProgress AND centers the camera directly on the overnight pin!
-    expect(plan.dwells.length).toBeGreaterThanOrEqual(1);
-    const firstDwell = plan.dwells[0];
-    const dwellT1 = firstDwell.dwellStartT + (firstDwell.dwellEndT - firstDwell.dwellStartT) * 0.2;
-    const dwellT2 = firstDwell.dwellStartT + (firstDwell.dwellEndT - firstDwell.dwellStartT) * 0.8;
-    const sample1 = sampleCinemaCamera(plan, dwellT1);
-    const sample2 = sampleCinemaCamera(plan, dwellT2);
-    expect(sample1.activeDwell?.stopCode).toBe(firstDwell.stopCode);
-    expect(sample2.activeDwell?.stopCode).toBe(firstDwell.stopCode);
-    // Route orb holds steady while dwelling at the overnight location
-    expect(sample2.routeProgress).toBeCloseTo(sample1.routeProgress, 5);
-    // Camera centers squarely on the overnight location!
-    expect(Math.abs(sample1.pose.lng - firstDwell.center.lng)).toBeLessThan(0.05);
-    expect(Math.abs(sample1.pose.lat - firstDwell.center.lat)).toBeLessThan(0.05);
-    expect(sample2.activeDwell!.dwellProgress).toBeGreaterThan(sample1.activeDwell!.dwellProgress);
+    // Continuous stay-duration speed modulation: strictly increasing (ZERO hard pauses!),
+    // naturally slower around overnight stays than average speed, with warm overnightGlows peak!
+    expect(plan.overnightGlowNodes.length).toBeGreaterThanOrEqual(1);
+    const firstGlowNode = plan.overnightGlowNodes[0];
+    const tBefore = Math.max(0.08, firstGlowNode.reachT - 0.015);
+    const tAt = firstGlowNode.reachT;
+    const tAfter = Math.min(0.84, firstGlowNode.reachT + 0.015);
+    const sBefore = sampleCinemaCamera(plan, tBefore);
+    const sAt = sampleCinemaCamera(plan, tAt);
+    const sAfter = sampleCinemaCamera(plan, tAfter);
+    // Strictly moving forward (never frozen at a hard stop!)
+    expect(sAt.routeProgress).toBeGreaterThan(sBefore.routeProgress);
+    expect(sAfter.routeProgress).toBeGreaterThan(sAt.routeProgress);
+    // Noticeably slower than uniform transit pace (dp/dt < 1 / 0.8 = 1.25) while gliding through overnight stay
+    const localSpeed = (sAfter.routeProgress - sBefore.routeProgress) / (tAfter - tBefore);
+    expect(localSpeed).toBeLessThan(1.0);
+    // Existing overnight callout receives warm luminous glow peak at reachT
+    expect(sAt.overnightGlows[firstGlowNode.stopCode]).toBeGreaterThan(0.95);
+  });
+
+  it('prevents overlapping visible callouts, masks routes within 5km of home, and toggles workplace exclusion', () => {
+    // 1. Overlapping clamped callouts are cleanly resolved with zero overlap
+    const stacked = [
+      {
+        stop: { code: 'a', isOvernight: true, durationMin: 720, visibilityAlpha: 1 },
+        pt: { x: 180, y: 200 },
+        box: { x: 140, y: 180, w: 80, h: 21 },
+      },
+      {
+        stop: { code: 'b', isOvernight: true, durationMin: 600, visibilityAlpha: 1 },
+        pt: { x: 185, y: 204 },
+        box: { x: 142, y: 182, w: 80, h: 21 },
+      },
+      {
+        stop: { code: 'c', isOvernight: false, durationMin: 90, visibilityAlpha: 0.9 },
+        pt: { x: 182, y: 202 },
+        box: { x: 141, y: 181, w: 80, h: 21 },
+      },
+    ];
+    const resolved = resolveVisibleCalloutOverlaps(stacked, 375, 667, 1);
+    expect(resolved.length).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < resolved.length; i++) {
+      for (let j = i + 1; j < resolved.length; j++) {
+        const a = resolved[i].box;
+        const b = resolved[j].box;
+        const overlaps =
+          a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        expect(overlaps).toBe(false);
+      }
+    }
+
+    // 2. Home 5km privacy clipping hides all route coordinates within 5km of homeBase
+    const home = { lat: 35.6612, lng: 139.6982 };
+    const lineFromHome: [number, number][] = [
+      [139.6982, 35.6612], // 0 km (home)
+      [139.7100, 35.6700], // ~1.4 km (inside 5km)
+      [139.7300, 35.6850], // ~3.9 km (inside 5km)
+      [139.8000, 35.7200], // ~11.3 km (outside 5km)
+      [139.9000, 35.7800], // ~22.5 km (outside 5km)
+    ];
+    const clipped = clipPolylineOutsideRadius(lineFromHome, home, 5);
+    expect(clipped).toHaveLength(1);
+    for (const [lng, lat] of clipped[0]) {
+      expect(haversineKm(home, { lat, lng })).toBeGreaterThanOrEqual(4.95);
+    }
+
+    const sample = buildSampleTimelineJson();
+    const parsed = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
+    const sampleHome = detectHomeBase(parsed)!;
+    const trips = detectAllTrips(parsed, sampleHome, 50, {});
+    const maskedTrack = buildOutingRouteTrack(trips[0], sampleHome, 5);
+    for (const leg of maskedTrack.legs) {
+      for (const [lng, lat] of leg.coords) {
+        expect(haversineKm(sampleHome, { lat, lng })).toBeGreaterThanOrEqual(4.95);
+      }
+    }
+
+    // 3. Workplace exclusion toggle OFF (includeWorkVisits: true) shows tagged work visits too
+    const workData = parseTimelineFiles([
+      {
+        name: 'work-toggle.json',
+        data: [
+          {
+            startTime: '2026-06-01T00:00:00+09:00',
+            endTime: '2026-06-01T07:00:00+09:00',
+            visit: {
+              hierarchyLevel: '0',
+              topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.5314,139.6969' },
+            },
+          },
+          {
+            startTime: '2026-06-01T09:00:00+09:00',
+            endTime: '2026-06-01T18:00:00+09:00',
+            visit: {
+              hierarchyLevel: '0',
+              topCandidate: { semanticType: 'WORK', placeLocation: 'geo:35.6812,139.7654' },
+            },
+          },
+        ],
+      },
+    ]);
+    const h = detectHomeBase(workData);
+    const wb = detectWorkBases(workData, h);
+    expect(detectAllTrips(workData, h, 10, {}, wb, [], { includeWorkVisits: false })).toHaveLength(
+      0
+    );
+    expect(detectAllTrips(workData, h, 10, {}, [], [], { includeWorkVisits: true })).toHaveLength(
+      1
+    );
   });
 });

@@ -8,6 +8,7 @@ import {
   Globe,
   MapPin,
   Play,
+  Shield,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -36,6 +37,10 @@ interface OutingListProps {
   areaFilter: { kind: 'pref'; value: string } | { kind: 'muni'; value: string } | null;
   workBases: WorkBaseInfo[];
   excludedAreas: Array<{ code: string; label: string }>;
+  excludeWorkplaces: boolean;
+  hideHomeVicinity: boolean;
+  onToggleExcludeWorkplaces: () => void;
+  onToggleHideHomeVicinity: () => void;
   onSelectTrip: (trip: DetectedTrip) => void;
   onChangeAreaFilter: (
     next: { kind: 'pref'; value: string } | { kind: 'muni'; value: string } | null
@@ -55,6 +60,10 @@ export function OutingList({
   areaFilter,
   workBases,
   excludedAreas,
+  excludeWorkplaces,
+  hideHomeVicinity,
+  onToggleExcludeWorkplaces,
+  onToggleHideHomeVicinity,
   onSelectTrip,
   onChangeAreaFilter,
   onExcludeArea,
@@ -167,19 +176,45 @@ export function OutingList({
           )}
         </div>
 
-        {(workBases.length > 0 || excludedAreas.length > 0) && (
-          <div className="work-exclude-bar" aria-label="除外中の職場・通勤エリア">
-            {workBases.map((wb, idx) => (
-              <span
-                key={`${wb.areaLabel}-${idx}`}
-                className="work-exclude-pill auto"
-                title={`自動除外（${wb.source}）`}
-              >
-                <Building2 size={11} aria-hidden="true" />
-                職場除外: {wb.areaLabel}
-              </span>
-            ))}
-            {excludedAreas.map((area) => (
+        <div className="work-exclude-bar" role="group" aria-label="表示・プライバシー設定">
+          <button
+            id="toggle-exclude-work"
+            type="button"
+            role="switch"
+            aria-checked={excludeWorkplaces}
+            className={`privacy-toggle-chip ${excludeWorkplaces ? 'active' : ''}`}
+            title={
+              workBases.length > 0
+                ? `職場・通勤先を除外（自動検出: ${workBases.map((w) => w.areaLabel).join(' / ')}）— OFFですべて表示`
+                : '職場・通勤先を除外（OFFですべて表示）'
+            }
+            onClick={onToggleExcludeWorkplaces}
+          >
+            <Building2 size={12} aria-hidden="true" />
+            <span>職場除外</span>
+            <span className="toggle-track" aria-hidden="true">
+              <span className="toggle-thumb" />
+            </span>
+          </button>
+
+          <button
+            id="toggle-hide-home"
+            type="button"
+            role="switch"
+            aria-checked={hideHomeVicinity}
+            className={`privacy-toggle-chip ${hideHomeVicinity ? 'active' : ''}`}
+            title="軌跡アニメーション・マップで自宅周辺5kmの経路と自宅ピンを非表示にします"
+            onClick={onToggleHideHomeVicinity}
+          >
+            <Shield size={12} aria-hidden="true" />
+            <span>自宅周辺5km非表示</span>
+            <span className="toggle-track" aria-hidden="true">
+              <span className="toggle-thumb" />
+            </span>
+          </button>
+
+          {excludeWorkplaces &&
+            excludedAreas.map((area) => (
               <button
                 key={area.code}
                 type="button"
@@ -192,8 +227,7 @@ export function OutingList({
                 <X size={11} aria-hidden="true" />
               </button>
             ))}
-          </div>
-        )}
+        </div>
       </div>
 
       {/* Outing Cards List */}

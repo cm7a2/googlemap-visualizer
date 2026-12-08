@@ -80,6 +80,8 @@ export default function App() {
   const [cinemaSelection, setCinemaSelection] = useState<CinemaSelection>(null);
   const [areaFilter, setAreaFilter] = useState<AreaFilter>(null);
   const [excludedAreas, setExcludedAreas] = useState<ExcludedArea[]>(() => loadExcludedAreas());
+  const [excludeWorkplaces, setExcludeWorkplaces] = useState(true);
+  const [hideHomeVicinity, setHideHomeVicinity] = useState(true);
 
   // Parsing state
   const [isParsing, setIsParsing] = useState(false);
@@ -239,9 +241,17 @@ export default function App() {
   const allTrips = useMemo(
     () =>
       timelineData
-        ? detectAllTrips(timelineData, homeBase, thresholdKm, {}, workBases, excludedMuniCodes)
+        ? detectAllTrips(
+            timelineData,
+            homeBase,
+            thresholdKm,
+            {},
+            excludeWorkplaces ? workBases : [],
+            excludeWorkplaces ? excludedMuniCodes : [],
+            { includeWorkVisits: !excludeWorkplaces }
+          )
         : [],
-    [timelineData, homeBase, thresholdKm, workBases, excludedMuniCodes]
+    [timelineData, homeBase, thresholdKm, excludeWorkplaces, workBases, excludedMuniCodes]
   );
 
   const analytics = useMemo(
@@ -280,37 +290,123 @@ export default function App() {
   const [cinemaTheme, setCinemaTheme] = useState<CinemaMapTheme>('dark');
   const [cinemaSpeed, setCinemaSpeed] = useState<CinemaPlaybackSpeed>(1);
 
-  // Active fullscreen cinema track (either a selected outing OR the entire year/period!)
+  const maskHomeRadiusKm = hideHomeVicinity ? 5 : 0;
+
+  // Active fullscreen cinema track (either a selected outing OR the entire year/month/period!)
   const activeCinemaTrack: AnimatedOutingTrack | null = useMemo(() => {
     if (!cinemaSelection) return null;
     if (cinemaSelection.kind === 'trip') {
       const trip = filteredTrips.find((t) => t.id === cinemaSelection.tripId);
       if (!trip) return null;
-      return buildOutingRouteTrack(trip, homeBase);
+      return buildOutingRouteTrack(trip, homeBase, maskHomeRadiusKm);
     }
-    return buildPeriodOutingTrack(filteredTrips, homeBase, periodTitle);
-  }, [cinemaSelection, filteredTrips, homeBase, periodTitle]);
+    return buildPeriodOutingTrack(filteredTrips, homeBase, periodTitle, maskHomeRadiusKm);
+  }, [cinemaSelection, filteredTrips, homeBase, periodTitle, maskHomeRadiusKm]);
 
-  // Prev/Next outing navigation when viewing an individual outing card in the fullscreen popup
+  // Chronological Left (昔) / Right (最近) swipe & arrow navigation for individual outings, years, and months
   const cinemaOutingNav: CinemaOutingNav | undefined = useMemo(() => {
-    if (cinemaSelection?.kind !== 'trip' || filteredTrips.length <= 1) return undefined;
-    const idx = filteredTrips.findIndex((t) => t.id === cinemaSelection.tripId);
-    if (idx < 0) return undefined;
-    const prevTrip = idx > 0 ? filteredTrips[idx - 1] : null;
-    const nextTrip = idx < filteredTrips.length - 1 ? filteredTrips[idx + 1] : null;
-    return {
-      currentIndex: idx,
-      totalCount: filteredTrips.length,
-      prevTitle: prevTrip ? prevTrip.title : null,
-      nextTitle: nextTrip ? nextTrip.title : null,
-      onPrev: () => {
-        if (prevTrip) setCinemaSelection({ kind: 'trip', tripId: prevTrip.id });
-      },
-      onNext: () => {
-        if (nextTrip) setCinemaSelection({ kind: 'trip', tripId: nextTrip.id });
-      },
-    };
-  }, [cinemaSelection, filteredTrips]);
+    if (!cinemaSelection) return undefined;
+
+    if (cinemaSelection.kind === 'trip') {
+      if (filteredTrips.length <= 1) return undefined;
+      // Ascending chronological order: index 0 = oldest (昔), index N-1 = newest (最近)
+      const chronological = [...filteredTrips].sort((a, b) => a.startMs - b.startMs);
+      const idx = chronological.findIndex((t) => t.id === cinemaSelection.tripId);
+      if (idx < 0) return undefined;
+      const prevTrip = idx > 0 ? chronological[idx - 1] : null;
+      const nextTrip = idx < chronological.length - 1 ? chronological[idx + 1] : null;
+      return {
+        currentIndex: idx,
+        totalCount: chronological.length,
+        prevTitle: prevTrip ? prevTrip.title : null,
+        nextTitle: nextTrip ? nextTrip.title : null,
+        unitLabel: 'おでかけ',
+        onPrev: () => {
+          if (prevTrip) setCinemaSelection({ kind: 'trip', tripId: prevTrip.id });
+        },
+        onNext: () => {
+          if (nextTrip) setCinemaSelection({ kind: 'trip', tripId: nextTrip.id });
+        },
+      };
+    }
+
+    // Period cinema (year or month) swipe navigation across years/months that contain outings
+    if (period.mode === 'year') {
+      const yearSet = new Set<number>([period.year]);
+      for (const trip of allTrips) {
+        const y = Number(trip.startDate.slice(0, 4));
+        if (Number.isFinite(y) && y > 1900) yearSet.add(y);
+      }
+      const yearsAsc = Array.from(yearSet).sort((a, b) => a - b);
+      if (yearsAsc.length <= 1) return undefined;
+      const idx = yearsAsc.indexOf(period.year);
+      if (idx < 0) return undefined;
+      const prevYear = idx > 0 ? yearsAsc[idx - 1] : null;
+      const nextYear = idx < yearsAsc.length - 1 ? yearsAsc[idx + 1] : null;
+      return {
+        currentIndex: idx,
+        totalCount: yearsAsc.length,
+        prevTitle: prevYear !== null ? `${prevYear}年` : null,
+        nextTitle: nextYear !== null ? `${nextYear}年` : null,
+        unitLabel: '年',
+        onPrev: () => {
+          if (prevYear !== null) {
+            setAreaFilter(null);
+            setPeriod((p) => ({ ...p, mode: 'year', year: prevYear }));
+          }
+        },
+        onNext: () => {
+          if (nextYear !== null) {
+            setAreaFilter(null);
+            setPeriod((p) => ({ ...p, mode: 'year', year: nextYear }));
+          }
+        },
+      };
+    }
+
+    if (period.mode === 'month') {
+      const ymMap = new Map<number, { year: number; month: number }>();
+      ymMap.set(period.year * 12 + period.month, { year: period.year, month: period.month });
+      for (const trip of allTrips) {
+        const y = Number(trip.startDate.slice(0, 4));
+        const m = Number(trip.startDate.slice(5, 7));
+        if (Number.isFinite(y) && Number.isFinite(m) && m >= 1 && m <= 12) {
+          ymMap.set(y * 12 + m, { year: y, month: m });
+        }
+      }
+      const monthsAsc = Array.from(ymMap.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([, val]) => val);
+      if (monthsAsc.length <= 1) return undefined;
+      const idx = monthsAsc.findIndex(
+        (item) => item.year === period.year && item.month === period.month
+      );
+      if (idx < 0) return undefined;
+      const prevYm = idx > 0 ? monthsAsc[idx - 1] : null;
+      const nextYm = idx < monthsAsc.length - 1 ? monthsAsc[idx + 1] : null;
+      return {
+        currentIndex: idx,
+        totalCount: monthsAsc.length,
+        prevTitle: prevYm ? `${prevYm.year}年${prevYm.month}月` : null,
+        nextTitle: nextYm ? `${nextYm.year}年${nextYm.month}月` : null,
+        unitLabel: '月',
+        onPrev: () => {
+          if (prevYm) {
+            setAreaFilter(null);
+            setPeriod({ mode: 'month', year: prevYm.year, month: prevYm.month });
+          }
+        },
+        onNext: () => {
+          if (nextYm) {
+            setAreaFilter(null);
+            setPeriod({ mode: 'month', year: nextYm.year, month: nextYm.month });
+          }
+        },
+      };
+    }
+
+    return undefined;
+  }, [cinemaSelection, filteredTrips, allTrips, period]);
 
   const totalOutingDays = useMemo(
     () => periodTrips.reduce((sum, t) => sum + t.days, 0),
@@ -422,12 +518,12 @@ export default function App() {
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}
                 >
                   <Home size={12} aria-hidden="true" />
-                  {homeBase
+                  {homeBase && !hideHomeVicinity
                     ? `${homeBase.areaLabel}から ${thresholdKm}km+`
                     : `自宅から ${thresholdKm}km+`}
-                  {workBases.length > 0 && (
+                  {excludeWorkplaces && workBases.length > 0 && (
                     <span title={workBases.map((w) => `${w.areaLabel}（${w.source}）`).join(' / ')}>
-                      · 職場除外済
+                      · 職場除外中
                     </span>
                   )}
                 </span>
@@ -481,6 +577,7 @@ export default function App() {
                 trips={filteredTrips}
                 outingAreas={outingAreas.municipalities}
                 homeBase={homeBase}
+                hideHomeVicinity={hideHomeVicinity}
                 thresholdKm={thresholdKm}
                 selectedAreaCode={areaFilter?.kind === 'muni' ? areaFilter.value : null}
                 periodPlayLabel={periodPlayLabel}
@@ -507,6 +604,14 @@ export default function App() {
                 areaFilter={areaFilter}
                 workBases={workBases}
                 excludedAreas={excludedAreas}
+                excludeWorkplaces={excludeWorkplaces}
+                hideHomeVicinity={hideHomeVicinity}
+                onToggleExcludeWorkplaces={() => {
+                  setExcludeWorkplaces((v) => !v);
+                  setAreaFilter(null);
+                  setCinemaSelection(null);
+                }}
+                onToggleHideHomeVicinity={() => setHideHomeVicinity((v) => !v)}
                 onSelectTrip={handleSelectTrip}
                 onChangeAreaFilter={(next) => {
                   setAreaFilter(next);
@@ -525,7 +630,7 @@ export default function App() {
         <TrajectoryCinemaModal
           key={activeCinemaTrack.trackId}
           track={activeCinemaTrack}
-          homeBase={homeBase}
+          homeBase={hideHomeVicinity ? null : homeBase}
           outingNav={cinemaOutingNav}
           initialTheme={cinemaTheme}
           onThemeChange={setCinemaTheme}

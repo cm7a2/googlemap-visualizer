@@ -1,5 +1,4 @@
 import type { LatLng } from '../types/timeline';
-import type { ActiveOvernightDwell } from './cinemaCamera';
 import type { AnimatedOutingTrack, CinemaFrameSample } from './routeAnimation';
 
 export type ProjectFn = (lngLat: [number, number]) => { x: number; y: number };
@@ -294,6 +293,125 @@ export function buildFixedCalloutOffsets<
   return map;
 }
 
+export interface RenderedCalloutHit {
+  stopCode: string;
+  pt: { x: number; y: number };
+  box: CalloutBox;
+}
+
+/**
+ * Guarantees that currently-visible callout bubbles NEVER overlap each other even after
+ * viewport clamping during zoomed follow. Overnight callouts keep top priority; if a
+ * transient non-overnight callout still collides after clean nudges, it is skipped cleanly
+ * (while its pin stays visible) rather than stacking illegibly on top of another label.
+ */
+export function resolveVisibleCalloutOverlaps<
+  TStop extends {
+    code: string;
+    isOvernight: boolean;
+    durationMin: number;
+    visibilityAlpha: number;
+  },
+>(
+  candidates: CalloutPlacement<TStop>[],
+  width: number,
+  height: number,
+  scaleFactor = 1,
+  overnightGlows?: Record<string, number>
+): CalloutPlacement<TStop>[] {
+  if (candidates.length <= 1) return candidates;
+  const s = scaleFactor;
+  const gap = 4 * s;
+  const edgePadX = 8 * s;
+  const edgePadTop = 10 * s;
+  const edgePadBottom = Math.min(height * 0.2, 82 * s);
+
+  const ordered = [...candidates].sort((a, b) => {
+    const overnightDiff = Number(b.stop.isOvernight) - Number(a.stop.isOvernight);
+    if (overnightDiff !== 0) return overnightDiff;
+    const glowDiff = (overnightGlows?.[b.stop.code] ?? 0) - (overnightGlows?.[a.stop.code] ?? 0);
+    if (Math.abs(glowDiff) > 0.05) return glowDiff;
+    const durDiff = b.stop.durationMin - a.stop.durationMin;
+    if (durDiff !== 0) return durDiff;
+    return b.stop.visibilityAlpha - a.stop.visibilityAlpha;
+  });
+
+  const accepted: CalloutPlacement<TStop>[] = [];
+  const acceptedBoxes: CalloutBox[] = [];
+
+  const clampBox = (x: number, y: number, w: number, h: number): CalloutBox => ({
+    x: Math.max(edgePadX, Math.min(width - edgePadX - w, x)),
+    y: Math.max(edgePadTop, Math.min(height - edgePadBottom - h, y)),
+    w,
+    h,
+  });
+
+  for (const item of ordered) {
+    const base = clampBox(item.box.x, item.box.y, item.box.w, item.box.h);
+    const hasCollision = (cand: CalloutBox) => acceptedBoxes.some((b) => rectsOverlap(cand, b, gap));
+
+    if (!hasCollision(base)) {
+      accepted.push({ ...item, box: base });
+      acceptedBoxes.push(base);
+      continue;
+    }
+
+    // Try clean deterministic nudges around the base box
+    const stepY = base.h + 5 * s;
+    const stepX = base.w + 8 * s;
+    const offsets: Array<[number, number]> = [
+      [0, -stepY],
+      [0, stepY],
+      [-stepX * 0.65, 0],
+      [stepX * 0.65, 0],
+      [0, -stepY * 2],
+      [0, stepY * 2],
+      [-stepX, -stepY],
+      [stepX, -stepY],
+      [-stepX, stepY],
+      [stepX, stepY],
+    ];
+
+    let cleanBox: CalloutBox | null = null;
+    let bestCleanDist = Infinity;
+    let fallbackBox: CalloutBox | null = null;
+    let bestFallbackOverlap = Infinity;
+
+    for (const [ox, oy] of offsets) {
+      const cand = clampBox(base.x + ox, base.y + oy, base.w, base.h);
+      const dist = Math.hypot(
+        cand.x + cand.w / 2 - item.pt.x,
+        cand.y + cand.h / 2 - item.pt.y
+      );
+      if (!hasCollision(cand)) {
+        if (dist < bestCleanDist) {
+          bestCleanDist = dist;
+          cleanBox = cand;
+        }
+      } else if (item.stop.isOvernight) {
+        let ov = 0;
+        for (const b of acceptedBoxes) ov += overlapArea(cand, b);
+        if (ov < bestFallbackOverlap) {
+          bestFallbackOverlap = ov;
+          fallbackBox = cand;
+        }
+      }
+    }
+
+    if (cleanBox) {
+      accepted.push({ ...item, box: cleanBox });
+      acceptedBoxes.push(cleanBox);
+    } else if (item.stop.isOvernight && fallbackBox) {
+      accepted.push({ ...item, box: fallbackBox });
+      acceptedBoxes.push(fallbackBox);
+    }
+    // Non-overnight colliding transient callouts are cleanly omitted so visible labels never overlap
+  }
+
+  // Draw lower-priority first so glowing/overnight callouts sit cleanly on top
+  return accepted.reverse();
+}
+
 export interface DrawTrajectoryOptions {
   ctx: CanvasRenderingContext2D;
   width: number;
@@ -306,7 +424,8 @@ export interface DrawTrajectoryOptions {
   clockMs: number;
   scaleFactor?: number;
   fixedCalloutOffsets?: Map<string, FixedCalloutOffset>;
-  activeOvernightDwell?: ActiveOvernightDwell | null;
+  overnightGlows?: Record<string, number>;
+  renderedCalloutsOut?: RenderedCalloutHit[];
 }
 
 /**
@@ -389,7 +508,8 @@ export function drawGlowingTrajectory({
   clockMs,
   scaleFactor = 1,
   fixedCalloutOffsets,
-  activeOvernightDwell = null,
+  overnightGlows,
+  renderedCalloutsOut,
 }: DrawTrajectoryOptions): void {
   const s = scaleFactor;
 
@@ -627,13 +747,15 @@ export function drawGlowingTrajectory({
     }
 
     // Illuminated destination pin beacon
+    const stopGlow = stop.isOvernight ? (overnightGlows?.[stop.code] ?? 0) : 0;
     ctx.save();
-    const glowR = (stop.isOvernight ? 16 : 12.5) * s;
+    const glowR = (stop.isOvernight ? 16 + stopGlow * 10 : 12.5) * s;
     const grad = ctx.createRadialGradient(pt.x, pt.y, 1 * s, pt.x, pt.y, glowR);
-    grad.addColorStop(0, pinGlow);
+    grad.addColorStop(0, stopGlow > 0.15 ? '#fde68a' : pinGlow);
+    grad.addColorStop(0.55, pinGlow);
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
-    ctx.globalAlpha = (isDark ? 0.78 : 0.48) * pinAlpha;
+    ctx.globalAlpha = Math.min(1, (isDark ? 0.78 : 0.48) + stopGlow * 0.25) * pinAlpha;
     ctx.beginPath();
     ctx.arc(pt.x, pt.y, glowR, 0, Math.PI * 2);
     ctx.fill();
@@ -641,29 +763,30 @@ export function drawGlowingTrajectory({
     // Crisp pin core (overnight pins are slightly larger warm orange with crisp white ring)
     ctx.globalAlpha = pinAlpha;
     ctx.beginPath();
-    ctx.arc(pt.x, pt.y, (stop.isOvernight ? 5.8 : 4.5) * s, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, (stop.isOvernight ? 5.8 + stopGlow * 1.1 : 4.5) * s, 0, Math.PI * 2);
     ctx.fillStyle = stop.isOvernight ? '#f97316' : isDark ? '#ffffff' : pinPrimary;
     ctx.strokeStyle = stop.isOvernight ? '#ffffff' : isDark ? pinPrimary : '#ffffff';
-    ctx.lineWidth = 2 * s;
+    ctx.lineWidth = (2 + stopGlow * 0.6) * s;
     ctx.fill();
     ctx.stroke();
     ctx.restore();
   }
 
   // 5b. Stable Leader-Line Callout Bubbles:
-  // - Overnight callouts remain permanently visible once reached
-  // - Non-overnight callouts appear on arrival while zoomed in and fade out smoothly after hold window
+  // - Overnight callouts remain permanently visible once reached and softly glow when the beam passes through
+  // - Non-overnight callouts appear on arrival while zoomed in and fade out cleanly
+  // - Post-clamp anti-overlap ensures currently visible callouts NEVER overlap each other
   const fontSize = Math.max(10, Math.round((width < 460 ? 10.5 : 11.5) * s));
   ctx.save();
   ctx.font = `600 ${fontSize}px "Noto Sans JP", "Plus Jakarta Sans", sans-serif`;
 
-  let placements: CalloutPlacement<(typeof projectedStops)[number]['stop']>[];
+  let rawPlacements: CalloutPlacement<(typeof projectedStops)[number]['stop']>[];
   if (fixedCalloutOffsets && fixedCalloutOffsets.size > 0) {
     const edgePadX = 10 * s;
     const edgePadTop = 12 * s;
     const edgePadBottom = Math.min(height * 0.2, 84 * s);
     const defaultH = Math.round(21 * s);
-    placements = [];
+    rawPlacements = [];
     for (const { stop, pt } of projectedStops) {
       if (!stop.reached || stop.visibilityAlpha <= 0.01) continue;
       if (pt.x < -12 || pt.x > width + 12 || pt.y < -12 || pt.y > height + 12) continue;
@@ -675,15 +798,15 @@ export function drawGlowingTrajectory({
       };
       const bx = Math.max(edgePadX, Math.min(width - edgePadX - off.w, pt.x + off.dx));
       const by = Math.max(edgePadTop, Math.min(height - edgePadBottom - off.h, pt.y + off.dy));
-      placements.push({
+      rawPlacements.push({
         stop,
         pt,
         box: { x: bx, y: by, w: off.w, h: off.h },
       });
     }
   } else {
-    placements = computeStableCalloutPlacements({
-      stops: projectedStops,
+    rawPlacements = computeStableCalloutPlacements({
+      stops: projectedStops.filter(({ stop }) => stop.reached && stop.visibilityAlpha > 0.01),
       width,
       height,
       scaleFactor: s,
@@ -691,14 +814,29 @@ export function drawGlowingTrajectory({
     });
   }
 
+  const placements = resolveVisibleCalloutOverlaps(
+    rawPlacements,
+    width,
+    height,
+    s,
+    overnightGlows
+  );
+
   const padX = 7 * s;
   for (const { stop, pt, box } of placements) {
     if (!stop.reached || stop.visibilityAlpha <= 0.01) continue;
 
     const fadeAlpha = stop.visibilityAlpha;
+    const glow = stop.isOvernight ? (overnightGlows?.[stop.code] ?? 0) : 0;
+
+    if (renderedCalloutsOut && fadeAlpha > 0.08) {
+      renderedCalloutsOut.push({ stopCode: stop.code, pt, box });
+    }
 
     const accentColor = stop.isOvernight
-      ? '#fb923c'
+      ? glow > 0.2
+        ? '#fdba74'
+        : '#fb923c'
       : stop.isDomestic
         ? '#2dd4bf'
         : '#38bdf8';
@@ -723,7 +861,7 @@ export function drawGlowingTrajectory({
     ctx.lineTo(elbowX, elbowY);
     ctx.lineTo(anchorX, anchorY);
     ctx.strokeStyle = isDark ? 'rgba(5, 10, 20, 0.85)' : 'rgba(255, 255, 255, 0.9)';
-    ctx.lineWidth = 2.6 * s;
+    ctx.lineWidth = (2.6 + glow * 1.1) * s;
     ctx.stroke();
 
     ctx.beginPath();
@@ -731,34 +869,68 @@ export function drawGlowingTrajectory({
     ctx.lineTo(elbowX, elbowY);
     ctx.lineTo(anchorX, anchorY);
     ctx.strokeStyle = accentColor;
-    ctx.globalAlpha = fadeAlpha * (isDark ? 0.88 : 0.82);
-    ctx.lineWidth = 1.3 * s;
+    ctx.globalAlpha = fadeAlpha * Math.min(1, (isDark ? 0.88 : 0.82) + glow * 0.18);
+    ctx.lineWidth = (1.3 + glow * 0.7) * s;
     ctx.stroke();
     ctx.restore();
 
-    // 2. Callout bubble pill (crisp border, zero shadowBlur for 60fps smoothness!)
+    // 2. Callout bubble pill (with subtle luminous golden-orange glow on overnight stays — zero shadowBlur!)
     ctx.save();
     ctx.globalAlpha = fadeAlpha;
+
+    if (glow > 0.04) {
+      // Soft multi-ring outer bloom around the existing place-name bubble
+      ctx.save();
+      drawRoundedRect(ctx, box.x - 1.5 * s, box.y - 1.5 * s, box.w + 3 * s, box.h + 3 * s, 10.5 * s);
+      ctx.strokeStyle = '#fb923c';
+      ctx.globalAlpha = fadeAlpha * glow * (isDark ? 0.36 : 0.3);
+      ctx.lineWidth = 6.5 * s;
+      ctx.stroke();
+
+      ctx.strokeStyle = '#fde68a';
+      ctx.globalAlpha = fadeAlpha * glow * (isDark ? 0.62 : 0.5);
+      ctx.lineWidth = 2.6 * s;
+      ctx.stroke();
+      ctx.restore();
+    }
+
     drawRoundedRect(ctx, box.x, box.y, box.w, box.h, 9 * s);
-    ctx.fillStyle = isDark ? 'rgba(10, 17, 30, 0.9)' : 'rgba(255, 255, 255, 0.95)';
+    ctx.fillStyle =
+      glow > 0.08
+        ? isDark
+          ? `rgba(38, 22, 10, ${0.9 + glow * 0.06})`
+          : `rgba(255, 247, 237, ${0.95 + glow * 0.04})`
+        : isDark
+          ? 'rgba(10, 17, 30, 0.9)'
+          : 'rgba(255, 255, 255, 0.95)';
     ctx.fill();
 
-    ctx.strokeStyle = stop.isOvernight
-      ? 'rgba(251, 146, 60, 0.88)'
-      : isDark
-        ? 'rgba(45, 212, 191, 0.58)'
-        : 'rgba(15, 118, 110, 0.45)';
-    ctx.lineWidth = (stop.isOvernight ? 1.35 : 1.05) * s;
+    ctx.strokeStyle =
+      glow > 0.08
+        ? `rgba(253, 186, 116, ${0.88 + glow * 0.12})`
+        : stop.isOvernight
+          ? 'rgba(251, 146, 60, 0.88)'
+          : isDark
+            ? 'rgba(45, 212, 191, 0.58)'
+            : 'rgba(15, 118, 110, 0.45)';
+    ctx.lineWidth = (stop.isOvernight ? 1.35 + glow * 0.65 : 1.05) * s;
     ctx.stroke();
 
     const dotX = box.x + padX + 3.2 * s;
     const dotY = box.y + box.h / 2;
     ctx.beginPath();
-    ctx.arc(dotX, dotY, 3 * s, 0, Math.PI * 2);
+    ctx.arc(dotX, dotY, (3 + glow * 0.65) * s, 0, Math.PI * 2);
     ctx.fillStyle = accentColor;
     ctx.fill();
 
-    ctx.fillStyle = isDark ? '#f8fafc' : '#1c242b';
+    ctx.fillStyle =
+      glow > 0.25
+        ? isDark
+          ? '#fff7ed'
+          : '#9a3412'
+        : isDark
+          ? '#f8fafc'
+          : '#1c242b';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText(stop.shortLabel, dotX + 6.5 * s, dotY + 0.5 * s);
@@ -767,114 +939,44 @@ export function drawGlowingTrajectory({
 
   ctx.restore();
 
-  // 6. Radiant Moving Light Orb (or Warm Centered Overnight Stay Pulse during dwell!)
-  const head = activeOvernightDwell
-    ? project([activeOvernightDwell.center.lng, activeOvernightDwell.center.lat])
-    : project(frame.headPoint);
+  // 6. Radiant Moving Light Orb (smooth continuous motion — never freezes!)
+  const head = project(frame.headPoint);
   const pulse = 1 + 0.14 * Math.sin(clockMs / 150);
 
-  if (activeOvernightDwell) {
-    const dp = activeOvernightDwell.dwellProgress;
-    const envelope = Math.sin(Math.max(0, Math.min(1, dp)) * Math.PI); // 0 -> 1 -> 0 smooth bell
-
-    ctx.save();
-    if (isDark) {
-      ctx.globalCompositeOperation = 'lighter';
-    }
-
-    // Warm golden-orange overnight sanctuary halo
-    const auraR = (34 + 14 * envelope) * s;
-    const auraGrad = ctx.createRadialGradient(head.x, head.y, 2 * s, head.x, head.y, auraR);
-    auraGrad.addColorStop(0, '#fff7ed');
-    auraGrad.addColorStop(0.28, '#fb923c');
-    auraGrad.addColorStop(0.62, '#f97316');
-    auraGrad.addColorStop(1, 'rgba(249, 115, 22, 0)');
-    ctx.fillStyle = auraGrad;
-    ctx.globalAlpha = (isDark ? 0.92 : 0.72) * (0.45 + 0.55 * envelope);
-    ctx.beginPath();
-    ctx.arc(head.x, head.y, auraR, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Two gentle concentric overnight pulse waves
-    const wave1 = (dp * 1.45) % 1;
-    ctx.beginPath();
-    ctx.arc(head.x, head.y, (10 + wave1 * 38) * s, 0, Math.PI * 2);
-    ctx.strokeStyle = '#fb923c';
-    ctx.globalAlpha = (1 - wave1) * 0.85 * envelope;
-    ctx.lineWidth = 2.4 * s;
-    ctx.stroke();
-
-    const wave2 = ((dp + 0.35) * 1.45) % 1;
-    ctx.beginPath();
-    ctx.arc(head.x, head.y, (10 + wave2 * 38) * s, 0, Math.PI * 2);
-    ctx.strokeStyle = '#fde68a';
-    ctx.globalAlpha = (1 - wave2) * 0.68 * envelope;
-    ctx.lineWidth = 1.6 * s;
-    ctx.stroke();
-    ctx.restore();
-
-    // Floating warm "宿泊" storytelling pill right below the centered orange pin
-    if (envelope > 0.06) {
-      ctx.save();
-      const tagText = `宿泊 · ${activeOvernightDwell.shortLabel}`;
-      const tagFont = Math.max(11, Math.round(12 * s));
-      ctx.font = `700 ${tagFont}px "Noto Sans JP", "Plus Jakarta Sans", sans-serif`;
-      const tw = ctx.measureText(tagText).width;
-      const bw = tw + 24 * s;
-      const bh = Math.round(25 * s);
-      const bx = Math.max(12 * s, Math.min(width - 12 * s - bw, head.x - bw / 2));
-      const by = Math.max(14 * s, Math.min(height - 96 * s - bh, head.y + 18 * s));
-
-      ctx.globalAlpha = Math.min(1, envelope * 1.35);
-      drawRoundedRect(ctx, bx, by, bw, bh, 999);
-      ctx.fillStyle = isDark ? 'rgba(24, 15, 8, 0.92)' : 'rgba(255, 247, 237, 0.96)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(251, 146, 60, 0.92)';
-      ctx.lineWidth = 1.4 * s;
-      ctx.stroke();
-
-      ctx.fillStyle = isDark ? '#fed7aa' : '#c2410c';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(tagText, bx + bw / 2, by + bh / 2 + 0.5 * s);
-      ctx.restore();
-    }
-  } else {
-    ctx.save();
-    if (isDark) {
-      ctx.globalCompositeOperation = 'lighter';
-    }
-
-    const haloR = 30 * s * pulse;
-    const outerGrad = ctx.createRadialGradient(head.x, head.y, 1 * s, head.x, head.y, haloR);
-    outerGrad.addColorStop(0, '#ffffff');
-    outerGrad.addColorStop(0.22, frame.headColor);
-    outerGrad.addColorStop(0.55, frame.headGlowColor);
-    outerGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-    ctx.fillStyle = outerGrad;
-    ctx.globalAlpha = isDark ? 0.95 : 0.82;
-    ctx.beginPath();
-    ctx.arc(head.x, head.y, haloR, 0, Math.PI * 2);
-    ctx.fill();
-
-    const flareLen = 17 * s * pulse;
-    ctx.strokeStyle = '#ffffff';
-    ctx.globalAlpha = isDark ? 0.72 : 0.6;
-    ctx.lineWidth = 1.4 * s;
-    ctx.beginPath();
-    ctx.moveTo(head.x - flareLen, head.y);
-    ctx.lineTo(head.x + flareLen, head.y);
-    ctx.moveTo(head.x, head.y - flareLen);
-    ctx.lineTo(head.x, head.y + flareLen);
-    ctx.stroke();
-
-    ctx.globalAlpha = 1;
-    ctx.beginPath();
-    ctx.arc(head.x, head.y, 5.2 * s, 0, Math.PI * 2);
-    ctx.fillStyle = '#ffffff';
-    ctx.fill();
-    ctx.restore();
+  ctx.save();
+  if (isDark) {
+    ctx.globalCompositeOperation = 'lighter';
   }
+
+  const haloR = 30 * s * pulse;
+  const outerGrad = ctx.createRadialGradient(head.x, head.y, 1 * s, head.x, head.y, haloR);
+  outerGrad.addColorStop(0, '#ffffff');
+  outerGrad.addColorStop(0.22, frame.headColor);
+  outerGrad.addColorStop(0.55, frame.headGlowColor);
+  outerGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+  ctx.fillStyle = outerGrad;
+  ctx.globalAlpha = isDark ? 0.95 : 0.82;
+  ctx.beginPath();
+  ctx.arc(head.x, head.y, haloR, 0, Math.PI * 2);
+  ctx.fill();
+
+  const flareLen = 17 * s * pulse;
+  ctx.strokeStyle = '#ffffff';
+  ctx.globalAlpha = isDark ? 0.72 : 0.6;
+  ctx.lineWidth = 1.4 * s;
+  ctx.beginPath();
+  ctx.moveTo(head.x - flareLen, head.y);
+  ctx.lineTo(head.x + flareLen, head.y);
+  ctx.moveTo(head.x, head.y - flareLen);
+  ctx.lineTo(head.x, head.y + flareLen);
+  ctx.stroke();
+
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  ctx.arc(head.x, head.y, 5.2 * s, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.restore();
 
   ctx.restore();
 }
