@@ -10,7 +10,7 @@ import {
 } from '../analytics';
 import { computeStableCalloutPlacements } from '../cinemaCanvasRenderer';
 import { parseLatLng } from '../geo';
-import { lookupMunicipality } from '../municipalityLookup';
+import { getMunicipalityBounds, lookupMunicipality } from '../municipalityLookup';
 import {
   buildDistanceCircleGeoJson,
   buildOutingRouteTrack,
@@ -637,5 +637,17 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(byMuni.get('熱海市')?.isOvernight).toBe(false);
     expect(byMuni.get('伊東市')?.isOvernight).toBe(true);
     expect(byMuni.get('下田市')?.isOvernight).toBe(true);
+
+    // Track bounds must enclose the FULL polygon extents of every visited domestic municipality
+    const track = buildOutingRouteTrack(trips[0], home);
+    const [[tMinLng, tMinLat], [tMaxLng, tMaxLat]] = track.bounds;
+    for (const m of trips[0].municipalities) {
+      const mb = getMunicipalityBounds(m.code);
+      expect(mb).not.toBeNull();
+      expect(tMinLng).toBeLessThanOrEqual(mb![0][0]);
+      expect(tMinLat).toBeLessThanOrEqual(mb![0][1]);
+      expect(tMaxLng).toBeGreaterThanOrEqual(mb![1][0]);
+      expect(tMaxLat).toBeGreaterThanOrEqual(mb![1][1]);
+    }
   });
 });

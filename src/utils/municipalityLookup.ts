@@ -408,3 +408,20 @@ export function getAllJapanMunicipalitiesGeoJson(): GeoJSON.FeatureCollection {
   return allJapanFcCache;
 }
 
+/**
+ * Returns the full geographic bounding box [[minLng, minLat], [maxLng, maxLat]]
+ * of a domestic Japanese municipality polygon in O(1) time.
+ */
+export function getMunicipalityBounds(
+  code: string
+): [[number, number], [number, number]] | null {
+  initMunicipalityIndex();
+  const m = byCodeMap?.get(code);
+  if (!m) return null;
+  return [
+    [m.minLng, m.minLat],
+    [m.maxLng, m.maxLat],
+  ];
+}
+
+

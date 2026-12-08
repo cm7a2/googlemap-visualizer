@@ -1,9 +1,11 @@
 import {
   Layers,
+  Lock,
   Moon,
   Play,
   Sparkles,
   Sun,
+  Unlock,
 } from 'lucide-react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -18,6 +20,7 @@ import { formatDateRangeJP, formatDurationMin } from '../utils/format';
 import {
   buildVisitedMunicipalitiesGeoJson,
   getAllJapanMunicipalitiesGeoJson,
+  getMunicipalityBounds,
 } from '../utils/municipalityLookup';
 import {
   buildCurvedArc,
@@ -150,6 +153,7 @@ export function OutingMapView({
   const [theme, setTheme] = useState<MapTheme>('dark');
   const [showChoropleth, setShowChoropleth] = useState(true);
   const [showThresholdRing, setShowThresholdRing] = useState(true);
+  const [isMapUnlocked, setIsMapUnlocked] = useState(false);
   const [styleLoadedTick, setStyleLoadedTick] = useState(0);
   const [mapError, setMapError] = useState<string | null>(null);
 
@@ -585,6 +589,35 @@ export function OutingMapView({
     showThresholdRing,
   ]);
 
+  // Lock/unlock map camera interactions so page scrolling never accidentally moves the map
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const handlers = [
+      map.scrollZoom,
+      map.boxZoom,
+      map.dragRotate,
+      map.dragPan,
+      map.keyboard,
+      map.doubleClickZoom,
+      map.touchZoomRotate,
+      map.touchPitch,
+    ];
+    for (const h of handlers) {
+      if (!h) continue;
+      if (isMapUnlocked) {
+        h.enable();
+      } else {
+        h.disable();
+      }
+    }
+
+    const touchVal = isMapUnlocked ? 'none' : 'pan-y';
+    map.getCanvas().style.touchAction = touchVal;
+    map.getCanvasContainer().style.touchAction = touchVal;
+  }, [isMapUnlocked, styleLoadedTick]);
+
   const hasInitialFitRef = useRef(false);
   const lastFitDataRef = useRef<{
     outingAreas: OutingAreaSummary[];
@@ -611,6 +644,13 @@ export function OutingMapView({
     const b = new maplibregl.LngLatBounds();
     for (const m of outingAreas) {
       b.extend([m.center.lng, m.center.lat]);
+      if (m.isDomestic) {
+        const muniBounds = getMunicipalityBounds(m.code);
+        if (muniBounds) {
+          b.extend(muniBounds[0]);
+          b.extend(muniBounds[1]);
+        }
+      }
     }
     for (const trip of trips.slice(0, 120)) {
       b.extend([trip.center.lng, trip.center.lat]);
@@ -638,7 +678,7 @@ export function OutingMapView({
       if (cam && cam.center) {
         const target = {
           center: cam.center,
-          zoom: Math.max(2.2, (cam.zoom ?? 5.5) - 0.22),
+          zoom: Math.max(2.2, (cam.zoom ?? 5.5) - 0.28),
           pitch: OVERVIEW_PITCH,
           bearing: OVERVIEW_BEARING,
         };
@@ -704,6 +744,16 @@ export function OutingMapView({
           >
             自宅から{thresholdKm}km圏
           </button>
+          <button
+            id="map-toggle-lock"
+            type="button"
+            className={`filter-chip ${isMapUnlocked ? 'active' : ''}`}
+            title={isMapUnlocked ? 'クリックで地図を固定（スクロール優先）' : 'クリックで地図の拡大・移動を許可'}
+            onClick={() => setIsMapUnlocked((v) => !v)}
+          >
+            {isMapUnlocked ? <Unlock size={13} aria-hidden="true" /> : <Lock size={13} aria-hidden="true" />}
+            {isMapUnlocked ? '地図操作中' : '地図固定中'}
+          </button>
         </div>
 
         <div className="segmented" role="tablist" aria-label="地図スタイル">
@@ -746,7 +796,7 @@ export function OutingMapView({
         </div>
       </div>
 
-      <div className="outing-map-canvas-wrap">
+      <div className={`outing-map-canvas-wrap ${isMapUnlocked ? '' : 'map-locked'}`}>
         {mapError ? (
           <div className="empty-state" style={{ minHeight: 380, display: 'grid', placeItems: 'center' }}>
             {mapError}

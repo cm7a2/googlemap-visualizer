@@ -10,7 +10,7 @@ import {
 import type { HomeBaseInfo } from './analytics';
 import { formatDateRangeJP } from './format';
 import { haversineKm } from './geo';
-import { lookupMunicipality } from './municipalityLookup';
+import { getMunicipalityBounds, lookupMunicipality } from './municipalityLookup';
 
 export interface TrackLeg {
   coords: [number, number][]; // smoothed [lng, lat] vertices
@@ -718,6 +718,13 @@ function finalizeTrack(
 
   const stops: TrackStop[] = municipalities.map((m) => {
     extendBounds(m.center.lng, m.center.lat);
+    if (m.isDomestic) {
+      const muniBounds = getMunicipalityBounds(m.code);
+      if (muniBounds) {
+        extendBounds(muniBounds[0][0], muniBounds[0][1]);
+        extendBounds(muniBounds[1][0], muniBounds[1][1]);
+      }
+    }
 
     let bestDist = Infinity;
     let bestCumKm = totalLengthKm * 0.5;

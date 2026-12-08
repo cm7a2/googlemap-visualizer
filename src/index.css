@@ -2609,3 +2609,16 @@ a:focus-visible {
     justify-content: space-between;
   }
 }
+
+.outing-map-canvas-wrap.map-locked,
+.outing-map-canvas-wrap.map-locked .modern-map-canvas,
+.outing-map-canvas-wrap.map-locked .maplibregl-canvas-container,
+.outing-map-canvas-wrap.map-locked .maplibregl-canvas {
+  touch-action: pan-y !important;
+  cursor: default !important;
+}
+
+.outing-map-canvas-wrap.map-locked .maplibregl-ctrl-top-right {
+  display: none;
+}
+
