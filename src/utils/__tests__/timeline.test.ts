@@ -357,18 +357,18 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
           topCandidate: { type: 'IN_FERRY' },
         },
       },
-      // Stay in 北海道 苫小牧市 (>= 10 min)
+      // Stay in 北海道 苫小牧市 (25h — longest stay prefecture!)
       {
         startTime: '2026-07-02T14:00:00+09:00',
-        endTime: '2026-07-03T09:00:00+09:00',
+        endTime: '2026-07-03T15:00:00+09:00',
         visit: {
           hierarchyLevel: '0',
           topCandidate: { placeLocation: 'geo:42.6362,141.6054' },
         },
       },
-      // Stay in 青森県 青森市 (>= 10 min) -> multi-prefecture title must say 北海道・青森 (never 北海!)
+      // Stay in 青森県 青森市 (14h)
       {
-        startTime: '2026-07-03T14:00:00+09:00',
+        startTime: '2026-07-03T20:00:00+09:00',
         endTime: '2026-07-04T10:00:00+09:00',
         visit: {
           hierarchyLevel: '0',
@@ -381,8 +381,7 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     const home = detectHomeBase(parsed);
     const trips = detectAllTrips(parsed, home, 50, {});
     expect(trips).toHaveLength(1);
-    expect(trips[0].title).toContain('北海道');
-    expect(trips[0].title).not.toContain('北海・');
+    expect(trips[0].title).toBe('北海道旅行');
     // 5-minute Oarai stop must be excluded from stayed municipalities
     expect(trips[0].municipalities.some((m) => m.municipality.includes('大洗'))).toBe(false);
 
@@ -422,7 +421,7 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(trips[0].nights).toBe(3);
     expect(trips[0].days).toBe(4);
 
-    // 5. Single overnight stay in Karuizawa (2025-05-03 11:00 -> 2025-05-04 14:30) must be 1泊2日, NOT 日帰り!
+    // 5. Single overnight stay in Karuizawa (2025-05-03 11:00 -> 2025-05-04 14:30) must be 1泊2日 and titled 長野旅行!
     const sample = buildSampleTimelineJson();
     const parsedSample = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
     const sampleHome = detectHomeBase(parsedSample);
@@ -432,12 +431,14 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(karuizawa!.endDate).toBe('2025-05-04');
     expect(karuizawa!.nights).toBe(1);
     expect(karuizawa!.days).toBe(2);
+    expect(karuizawa!.title).toBe('長野旅行');
 
-    // Hokkaido (2024-08-12 -> 2024-08-15) must be 3泊4日!
+    // Hokkaido (2024-08-12 -> 2024-08-15) must be 3泊4日 and titled 北海道旅行!
     const hokkaido = sampleTrips.find((t) => t.startDate === '2024-08-12');
     expect(hokkaido).toBeDefined();
     expect(hokkaido!.endDate).toBe('2024-08-15');
     expect(hokkaido!.nights).toBe(3);
     expect(hokkaido!.days).toBe(4);
+    expect(hokkaido!.title).toBe('北海道旅行');
   });
 });

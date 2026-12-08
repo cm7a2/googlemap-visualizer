@@ -732,7 +732,25 @@ export function detectAllTrips(
     const countries = Array.from(countrySet);
 
     let title = 'おでかけ';
-    if (isInternational) {
+    if (nights > 0) {
+      if (isInternational) {
+        const countryDur = new Map<string, number>();
+        for (const a of sortedMunis) {
+          if (a.isDomestic || a.code.startsWith('intl:other:')) continue;
+          countryDur.set(a.country, (countryDur.get(a.country) ?? 0) + a.durationMin);
+        }
+        const topCountry = Array.from(countryDur.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+        title = topCountry ? `${topCountry}旅行` : '海外旅行';
+      } else if (prefectures.length > 0) {
+        const prefDur = new Map<string, number>();
+        for (const a of sortedMunis) {
+          if (!a.isDomestic) continue;
+          prefDur.set(a.prefecture, (prefDur.get(a.prefecture) ?? 0) + a.durationMin);
+        }
+        const topPref = Array.from(prefDur.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? prefectures[0];
+        title = `${formatShortPrefecture(topPref)}旅行`;
+      }
+    } else if (isInternational) {
       const intlAreas = sortedMunis.filter((a) => !a.isDomestic && !a.code.startsWith('intl:other:'));
       const topIntl = (intlAreas.length > 0 ? intlAreas : sortedMunis)
         .slice(0, 2)
@@ -750,7 +768,7 @@ export function detectAllTrips(
       const prefMinutes = new Map<string, number>();
       for (const a of sortedMunis) {
         if (!a.isDomestic) continue;
-        prefMinutes.set(a.prefecture, (prefMinutes.get(a.prefecture) ?? 0) + a.sortWeight);
+        prefMinutes.set(a.prefecture, (prefMinutes.get(a.prefecture) ?? 0) + a.durationMin);
       }
       const topPrefs = Array.from(prefMinutes.entries())
         .sort((a, b) => b[1] - a[1])
