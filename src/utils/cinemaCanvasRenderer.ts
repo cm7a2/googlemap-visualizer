@@ -63,6 +63,189 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+export interface CalloutBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface CalloutCandidate<TStop> {
+  stop: TStop;
+  pt: { x: number; y: number };
+}
+
+export interface CalloutPlacement<TStop> {
+  stop: TStop;
+  pt: { x: number; y: number };
+  box: CalloutBox;
+}
+
+function rectsOverlap(a: CalloutBox, b: CalloutBox, gap: number): boolean {
+  return (
+    a.x < b.x + b.w + gap &&
+    a.x + a.w + gap > b.x &&
+    a.y < b.y + b.h + gap &&
+    a.y + a.h + gap > b.y
+  );
+}
+
+/**
+ * Solves non-overlapping radial callout positions across ALL viewport stops up front
+ * (ignoring animation `reached` state) so every label stays 100% locked in place
+ * throughout playback without jumping when new stops arrive.
+ */
+export function computeStableCalloutPlacements<
+  TStop extends {
+    code: string;
+    shortLabel: string;
+    isOvernight: boolean;
+    durationMin: number;
+  },
+>({
+  stops,
+  width,
+  height,
+  scaleFactor = 1,
+  measureTextWidth,
+}: {
+  stops: CalloutCandidate<TStop>[];
+  width: number;
+  height: number;
+  scaleFactor?: number;
+  measureTextWidth: (label: string) => number;
+}): CalloutPlacement<TStop>[] {
+  const s = scaleFactor;
+  const visibleStops = stops
+    .filter(
+      ({ pt }) =>
+        pt.x >= -20 && pt.x <= width + 20 && pt.y >= -20 && pt.y <= height + 20
+    )
+    .sort(
+      (a, b) =>
+        Number(b.stop.isOvernight) - Number(a.stop.isOvernight) ||
+        b.stop.durationMin - a.stop.durationMin ||
+        a.stop.code.localeCompare(b.stop.code)
+    )
+    .slice(0, 14);
+
+  if (visibleStops.length === 0) return [];
+
+  let cx = 0;
+  let cy = 0;
+  for (const item of visibleStops) {
+    cx += item.pt.x;
+    cy += item.pt.y;
+  }
+  cx /= visibleStops.length;
+  cy /= visibleStops.length;
+
+  const edgePadX = 10 * s;
+  const edgePadTop = 12 * s;
+  const edgePadBottom = Math.min(height * 0.2, 84 * s);
+  const hudAvoid: CalloutBox = {
+    x: 0,
+    y: 0,
+    w: Math.min(width * 0.7, 300 * s),
+    h: Math.min(height * 0.31, 166 * s),
+  };
+  const topRightAvoid: CalloutBox = {
+    x: Math.max(0, width - 200 * s),
+    y: 0,
+    w: 200 * s,
+    h: 54 * s,
+  };
+
+  const radii = [28 * s, 50 * s, 76 * s, 104 * s, 134 * s];
+  const baseAngles = [
+    -Math.PI / 4, // NE
+    (-3 * Math.PI) / 4, // NW
+    Math.PI / 4, // SE
+    (3 * Math.PI) / 4, // SW
+    0, // E
+    Math.PI, // W
+    -Math.PI / 2, // N
+    Math.PI / 2, // S
+  ];
+
+  const placedBoxes: CalloutBox[] = [];
+  const placements: CalloutPlacement<TStop>[] = [];
+  const dotReserve = 10 * s;
+  const padX = 7 * s;
+  const boxH = Math.round(21 * s);
+
+  for (const { stop, pt } of visibleStops) {
+    const tw = measureTextWidth(stop.shortLabel);
+    const boxW = tw + padX * 2 + dotReserve;
+
+    const outAngle = Math.atan2(pt.y - cy, pt.x - cx);
+    const sortedAngles = [...baseAngles].sort((a, b) => {
+      const da = Math.abs(Math.atan2(Math.sin(a - outAngle), Math.cos(a - outAngle)));
+      const db = Math.abs(Math.atan2(Math.sin(b - outAngle), Math.cos(b - outAngle)));
+      return da - db;
+    });
+
+    let bestBox: CalloutBox | null = null;
+    let bestScore = Infinity;
+
+    for (let ri = 0; ri < radii.length; ri++) {
+      const r = radii[ri];
+      for (const ang of sortedAngles) {
+        const rawCenterX = pt.x + Math.cos(ang) * (r + boxW * 0.3);
+        const rawCenterY = pt.y + Math.sin(ang) * (r + boxH * 0.42);
+
+        const x = Math.max(edgePadX, Math.min(width - edgePadX - boxW, rawCenterX - boxW / 2));
+        const y = Math.max(
+          edgePadTop,
+          Math.min(height - edgePadBottom - boxH, rawCenterY - boxH / 2)
+        );
+        const cand: CalloutBox = { x, y, w: boxW, h: boxH };
+
+        let hitPlaced = false;
+        for (const b of placedBoxes) {
+          if (rectsOverlap(cand, b, 4 * s)) {
+            hitPlaced = true;
+            break;
+          }
+        }
+        if (hitPlaced) continue;
+
+        let score = ri * 34;
+        if (rectsOverlap(cand, hudAvoid, 6 * s)) {
+          score += 520;
+        }
+        if (rectsOverlap(cand, topRightAvoid, 4 * s)) {
+          score += 360;
+        }
+        for (const other of visibleStops) {
+          if (
+            other.pt.x >= cand.x - 6 * s &&
+            other.pt.x <= cand.x + cand.w + 6 * s &&
+            other.pt.y >= cand.y - 6 * s &&
+            other.pt.y <= cand.y + cand.h + 6 * s
+          ) {
+            score += 140;
+          }
+        }
+        const distFromPin = Math.hypot(cand.x + cand.w / 2 - pt.x, cand.y + cand.h / 2 - pt.y);
+        score += distFromPin * 0.25;
+
+        if (score < bestScore) {
+          bestScore = score;
+          bestBox = cand;
+        }
+      }
+      if (bestBox && bestScore < 120) break;
+    }
+
+    if (!bestBox) continue;
+    placedBoxes.push(bestBox);
+    placements.push({ stop, pt, box: bestBox });
+  }
+
+  return placements;
+}
+
 export interface DrawTrajectoryOptions {
   ctx: CanvasRenderingContext2D;
   width: number;
@@ -284,231 +467,106 @@ export function drawGlowingTrajectory({
     ctx.restore();
   }
 
-  // 5b. Stylish Leader-Line Callout Bubbles (smart radial solver so labels never clip or vanish on smartphones!)
-  const reachedStops = projectedStops
-    .filter(
-      ({ stop, pt }) =>
-        stop.reached &&
-        pt.x >= -20 &&
-        pt.x <= width + 20 &&
-        pt.y >= -20 &&
-        pt.y <= height + 20
-    )
-    .sort(
-      (a, b) =>
-        Number(b.stop.isOvernight) - Number(a.stop.isOvernight) ||
-        b.stop.durationMin - a.stop.durationMin
-    )
-    .slice(0, 14);
+  // 5b. Stable Leader-Line Callout Bubbles:
+  // Pre-solve layout across ALL visible stops (regardless of reached state!) so every callout
+  // receives a permanent collision-free position and NEVER jumps or shifts mid-animation.
+  const fontSize = Math.max(10, Math.round((width < 460 ? 10.5 : 11.5) * s));
+  ctx.save();
+  ctx.font = `600 ${fontSize}px "Noto Sans JP", "Plus Jakarta Sans", sans-serif`;
 
-  if (reachedStops.length > 0) {
-    // Compute centroid of reached stops so radial callouts naturally fan outward!
-    let cx = 0;
-    let cy = 0;
-    for (const item of reachedStops) {
-      cx += item.pt.x;
-      cy += item.pt.y;
-    }
-    cx /= reachedStops.length;
-    cy /= reachedStops.length;
+  const placements = computeStableCalloutPlacements({
+    stops: projectedStops,
+    width,
+    height,
+    scaleFactor: s,
+    measureTextWidth: (label) => ctx.measureText(label).width,
+  });
 
-    const edgePadX = 10 * s;
-    const edgePadTop = 12 * s;
-    const edgePadBottom = Math.min(height * 0.2, 84 * s);
-    // Keep clear of the top-left Telemetry HUD card and top-right controls strip
-    const hudAvoid = {
-      x: 0,
-      y: 0,
-      w: Math.min(width * 0.7, 300 * s),
-      h: Math.min(height * 0.31, 166 * s),
-    };
-    const topRightAvoid = {
-      x: Math.max(0, width - 200 * s),
-      y: 0,
-      w: 200 * s,
-      h: 54 * s,
-    };
+  const padX = 7 * s;
+  for (const { stop, pt, box } of placements) {
+    if (!stop.reached) continue;
 
-    interface PlacedBox {
-      x: number;
-      y: number;
-      w: number;
-      h: number;
-    }
-    const placedBoxes: PlacedBox[] = [];
+    // Gentle in-place fade-in upon arrival (0px movement!)
+    const fadeAlpha =
+      stop.rippleProgress >= 0 ? Math.min(1, 0.28 + stop.rippleProgress * 2.8) : 1;
 
-    const rectsOverlap = (a: PlacedBox, b: PlacedBox, gap: number): boolean =>
-      a.x < b.x + b.w + gap &&
-      a.x + a.w + gap > b.x &&
-      a.y < b.y + b.h + gap &&
-      a.y + a.h + gap > b.y;
+    const accentColor = stop.isOvernight
+      ? '#fb923c'
+      : stop.isDomestic
+        ? '#2dd4bf'
+        : '#38bdf8';
 
-    const fontSize = Math.max(10, Math.round((width < 460 ? 10.5 : 11.5) * s));
+    // Nearest anchor point on the callout box border to draw a clean leader line
+    const anchorX = Math.max(box.x + 6 * s, Math.min(box.x + box.w - 6 * s, pt.x));
+    const anchorY = Math.max(box.y + 4 * s, Math.min(box.y + box.h - 4 * s, pt.y));
+    // Subtle angled elbow for editorial cartographic polish
+    const elbowX = pt.x + (anchorX - pt.x) * 0.45;
+    const elbowY = anchorY;
+
+    // Start leader line cleanly just outside the pin circle so the orange/teal pin core stays sharp
+    const pinR = (stop.isOvernight ? 6.8 : 5.5) * s;
+    const dEx = elbowX - pt.x;
+    const dEy = elbowY - pt.y;
+    const dELen = Math.hypot(dEx, dEy);
+    const startX = dELen > pinR ? pt.x + (dEx / dELen) * pinR : pt.x;
+    const startY = dELen > pinR ? pt.y + (dEy / dELen) * pinR : pt.y;
+
+    // 1. Leader line (subtle dark shadow + crisp colored stroke)
     ctx.save();
-    ctx.font = `600 ${fontSize}px "Noto Sans JP", "Plus Jakarta Sans", sans-serif`;
+    ctx.globalAlpha = fadeAlpha;
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(elbowX, elbowY);
+    ctx.lineTo(anchorX, anchorY);
+    ctx.strokeStyle = isDark ? 'rgba(5, 10, 20, 0.85)' : 'rgba(255, 255, 255, 0.9)';
+    ctx.lineWidth = 2.6 * s;
+    ctx.stroke();
 
-    const radii = [28 * s, 50 * s, 76 * s, 104 * s, 134 * s];
-    const baseAngles = [
-      -Math.PI / 4, // NE
-      (-3 * Math.PI) / 4, // NW
-      Math.PI / 4, // SE
-      (3 * Math.PI) / 4, // SW
-      0, // E
-      Math.PI, // W
-      -Math.PI / 2, // N
-      Math.PI / 2, // S
-    ];
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(elbowX, elbowY);
+    ctx.lineTo(anchorX, anchorY);
+    ctx.strokeStyle = accentColor;
+    ctx.globalAlpha = fadeAlpha * (isDark ? 0.88 : 0.82);
+    ctx.lineWidth = 1.3 * s;
+    ctx.stroke();
+    ctx.restore();
 
-    for (const { stop, pt } of reachedStops) {
-      const label = stop.shortLabel;
-      const tw = ctx.measureText(label).width;
-      const dotReserve = 10 * s;
-      const padX = 7 * s;
-      const boxW = tw + padX * 2 + dotReserve;
-      const boxH = Math.round(21 * s);
+    // 2. Callout bubble pill
+    ctx.save();
+    ctx.globalAlpha = fadeAlpha;
+    drawRoundedRect(ctx, box.x, box.y, box.w, box.h, 9 * s);
+    ctx.fillStyle = isDark ? 'rgba(10, 17, 30, 0.88)' : 'rgba(255, 255, 255, 0.94)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+    ctx.shadowBlur = 8 * s;
+    ctx.fill();
+    ctx.shadowBlur = 0;
 
-      const outAngle = Math.atan2(pt.y - cy, pt.x - cx);
-      // Sort angles to prefer fanning outward away from cluster center
-      const sortedAngles = [...baseAngles].sort((a, b) => {
-        const da = Math.abs(Math.atan2(Math.sin(a - outAngle), Math.cos(a - outAngle)));
-        const db = Math.abs(Math.atan2(Math.sin(b - outAngle), Math.cos(b - outAngle)));
-        return da - db;
-      });
+    ctx.strokeStyle = stop.isOvernight
+      ? 'rgba(251, 146, 60, 0.85)'
+      : isDark
+        ? 'rgba(45, 212, 191, 0.55)'
+        : 'rgba(15, 118, 110, 0.42)';
+    ctx.lineWidth = (stop.isOvernight ? 1.35 : 1.05) * s;
+    ctx.stroke();
 
-      let bestBox: PlacedBox | null = null;
-      let bestScore = Infinity;
+    // Colored indicator dot inside callout (orange = overnight stay, teal/sky = day visit)
+    const dotX = box.x + padX + 3.2 * s;
+    const dotY = box.y + box.h / 2;
+    ctx.beginPath();
+    ctx.arc(dotX, dotY, 3 * s, 0, Math.PI * 2);
+    ctx.fillStyle = accentColor;
+    ctx.fill();
 
-      for (let ri = 0; ri < radii.length; ri++) {
-        const r = radii[ri];
-        for (const ang of sortedAngles) {
-          const rawCenterX = pt.x + Math.cos(ang) * (r + boxW * 0.3);
-          const rawCenterY = pt.y + Math.sin(ang) * (r + boxH * 0.42);
-
-          const x = Math.max(edgePadX, Math.min(width - edgePadX - boxW, rawCenterX - boxW / 2));
-          const y = Math.max(
-            edgePadTop,
-            Math.min(height - edgePadBottom - boxH, rawCenterY - boxH / 2)
-          );
-          const cand: PlacedBox = { x, y, w: boxW, h: boxH };
-
-          // Reject direct overlap with already-placed callouts
-          let hitPlaced = false;
-          for (const b of placedBoxes) {
-            if (rectsOverlap(cand, b, 4 * s)) {
-              hitPlaced = true;
-              break;
-            }
-          }
-          if (hitPlaced) continue;
-
-          // Score penalty: avoid Top-Left HUD, Top-Right toolbar, and pin dots; prefer crisp short leader lines
-          let score = ri * 34;
-          if (rectsOverlap(cand, hudAvoid, 6 * s)) {
-            score += 520;
-          }
-          if (rectsOverlap(cand, topRightAvoid, 4 * s)) {
-            score += 360;
-          }
-          for (const other of reachedStops) {
-            if (
-              other.pt.x >= cand.x - 6 * s &&
-              other.pt.x <= cand.x + cand.w + 6 * s &&
-              other.pt.y >= cand.y - 6 * s &&
-              other.pt.y <= cand.y + cand.h + 6 * s
-            ) {
-              score += 140;
-            }
-          }
-          const distFromPin = Math.hypot(cand.x + cand.w / 2 - pt.x, cand.y + cand.h / 2 - pt.y);
-          score += distFromPin * 0.25;
-
-          if (score < bestScore) {
-            bestScore = score;
-            bestBox = cand;
-          }
-        }
-        if (bestBox && bestScore < 120) break;
-      }
-
-      if (!bestBox) continue;
-      placedBoxes.push(bestBox);
-
-      const accentColor = stop.isOvernight
-        ? '#fb923c'
-        : stop.isDomestic
-          ? '#2dd4bf'
-          : '#38bdf8';
-
-      // Nearest anchor point on the callout box border to draw a clean leader line
-      const anchorX = Math.max(bestBox.x + 6 * s, Math.min(bestBox.x + bestBox.w - 6 * s, pt.x));
-      const anchorY = Math.max(bestBox.y + 4 * s, Math.min(bestBox.y + bestBox.h - 4 * s, pt.y));
-      // Subtle angled elbow for editorial cartographic polish
-      const elbowX = pt.x + (anchorX - pt.x) * 0.45;
-      const elbowY = anchorY;
-
-      // Start leader line cleanly just outside the pin circle so the orange/teal pin core stays sharp
-      const pinR = (stop.isOvernight ? 6.8 : 5.5) * s;
-      const dEx = elbowX - pt.x;
-      const dEy = elbowY - pt.y;
-      const dELen = Math.hypot(dEx, dEy);
-      const startX = dELen > pinR ? pt.x + (dEx / dELen) * pinR : pt.x;
-      const startY = dELen > pinR ? pt.y + (dEy / dELen) * pinR : pt.y;
-
-      // 1. Leader line (subtle dark shadow + crisp colored stroke)
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(startX, startY);
-      ctx.lineTo(elbowX, elbowY);
-      ctx.lineTo(anchorX, anchorY);
-      ctx.strokeStyle = isDark ? 'rgba(5, 10, 20, 0.85)' : 'rgba(255, 255, 255, 0.9)';
-      ctx.lineWidth = 2.6 * s;
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(startX, startY);
-      ctx.lineTo(elbowX, elbowY);
-      ctx.lineTo(anchorX, anchorY);
-      ctx.strokeStyle = accentColor;
-      ctx.globalAlpha = isDark ? 0.88 : 0.82;
-      ctx.lineWidth = 1.3 * s;
-      ctx.stroke();
-      ctx.restore();
-
-      // 2. Callout bubble pill
-      ctx.save();
-      drawRoundedRect(ctx, bestBox.x, bestBox.y, bestBox.w, bestBox.h, 9 * s);
-      ctx.fillStyle = isDark ? 'rgba(10, 17, 30, 0.88)' : 'rgba(255, 255, 255, 0.94)';
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
-      ctx.shadowBlur = 8 * s;
-      ctx.fill();
-      ctx.shadowBlur = 0;
-
-      ctx.strokeStyle = stop.isOvernight
-        ? 'rgba(251, 146, 60, 0.85)'
-        : isDark
-          ? 'rgba(45, 212, 191, 0.55)'
-          : 'rgba(15, 118, 110, 0.42)';
-      ctx.lineWidth = (stop.isOvernight ? 1.35 : 1.05) * s;
-      ctx.stroke();
-
-      // Colored indicator dot inside callout (orange = overnight stay, teal/sky = day visit)
-      const dotX = bestBox.x + padX + 3.2 * s;
-      const dotY = bestBox.y + bestBox.h / 2;
-      ctx.beginPath();
-      ctx.arc(dotX, dotY, 3 * s, 0, Math.PI * 2);
-      ctx.fillStyle = accentColor;
-      ctx.fill();
-
-      // Label text
-      ctx.fillStyle = isDark ? '#f8fafc' : '#1c242b';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, dotX + 6.5 * s, dotY + 0.5 * s);
-      ctx.restore();
-    }
-
+    // Label text
+    ctx.fillStyle = isDark ? '#f8fafc' : '#1c242b';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(stop.shortLabel, dotX + 6.5 * s, dotY + 0.5 * s);
     ctx.restore();
   }
+
+  ctx.restore();
 
   // 6. Radiant Moving Light Orb (Starburst Head)
   const head = project(frame.headPoint);

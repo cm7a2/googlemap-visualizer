@@ -8,6 +8,7 @@ import {
   detectHomeBase,
   detectWorkBases,
 } from '../analytics';
+import { computeStableCalloutPlacements } from '../cinemaCanvasRenderer';
 import { parseLatLng } from '../geo';
 import { lookupMunicipality } from '../municipalityLookup';
 import {
@@ -521,5 +522,52 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     const kamakuraCode = trips10[0].municipalities[0].code;
     const tripsAfterManualExclude = detectAllTrips(parsed, home, 10, {}, workBases, [kamakuraCode]);
     expect(tripsAfterManualExclude).toHaveLength(0);
+  });
+
+  it('locks leader-line callout bubble positions identically across animation progress (0px drift)', () => {
+    const sample = buildSampleTimelineJson();
+    const parsed = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
+    const home = detectHomeBase(parsed);
+    const all50 = detectAllTrips(parsed, home, 50, {});
+    const trips2025 = all50.filter((t) => t.startDate.startsWith('2025'));
+    const yearTrack = buildPeriodOutingTrack(trips2025, home, '2025年のおでかけ軌跡')!;
+
+    // Simulate a narrow smartphone viewport (375x667) with stationary map projection
+    const [[minLng, minLat], [maxLng, maxLat]] = yearTrack.bounds;
+    const spanLng = Math.max(0.01, maxLng - minLng);
+    const spanLat = Math.max(0.01, maxLat - minLat);
+    const project = (lngLat: [number, number]) => ({
+      x: 40 + ((lngLat[0] - minLng) / spanLng) * 295,
+      y: 180 + ((maxLat - lngLat[1]) / spanLat) * 380,
+    });
+
+    const solveAt = (progress: number) => {
+      const frame = sampleCinemaFrame(yearTrack, progress);
+      return computeStableCalloutPlacements({
+        stops: frame.stopStates.map((stop) => ({
+          stop,
+          pt: project([stop.center.lng, stop.center.lat]),
+        })),
+        width: 375,
+        height: 667,
+        scaleFactor: 1,
+        measureTextWidth: (label) => label.length * 10,
+      });
+    };
+
+    const early = solveAt(0.25);
+    const mid = solveAt(0.6);
+    const end = solveAt(1.0);
+
+    expect(early.length).toBeGreaterThan(2);
+    expect(mid.length).toBe(early.length);
+    expect(end.length).toBe(early.length);
+
+    for (let i = 0; i < early.length; i++) {
+      expect(mid[i].stop.code).toBe(early[i].stop.code);
+      expect(end[i].stop.code).toBe(early[i].stop.code);
+      expect(mid[i].box).toEqual(early[i].box);
+      expect(end[i].box).toEqual(early[i].box);
+    }
   });
 });
