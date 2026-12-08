@@ -170,6 +170,8 @@ export function TrajectoryCinemaModal({
 
   const progressRef = useRef(prefersReducedMotion ? 1 : 0);
   const isPlayingRef = useRef(!prefersReducedMotion);
+  const isExportingRef = useRef(false);
+  const onCloseRef = useRef(onClose);
   const speedRef = useRef<PlaybackSpeed>(1);
   const themeRef = useRef<MapTheme>('dark');
   const rafRef = useRef<number | null>(null);
@@ -183,6 +185,14 @@ export function TrajectoryCinemaModal({
   useEffect(() => {
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
+
+  useEffect(() => {
+    isExportingRef.current = isExporting;
+  }, [isExporting]);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     themeRef.current = theme;
@@ -207,14 +217,14 @@ export function TrajectoryCinemaModal({
     );
   }, [track]);
 
-  // Lock background scroll & close on Escape
+  // Mount/unmount ONLY: lock background scroll, Escape key, and abort/revoke only when modal truly unmounts!
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isExporting) {
-        onClose();
+      if (e.key === 'Escape' && !isExportingRef.current) {
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -228,7 +238,7 @@ export function TrajectoryCinemaModal({
         exportedVideoUrlRef.current = null;
       }
     };
-  }, [onClose, isExporting]);
+  }, []);
 
   // Draw one glowing light-beam frame onto the HiDPI 2D overlay canvas
   const renderOverlayFrame = useCallback(
