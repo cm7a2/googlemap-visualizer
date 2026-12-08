@@ -1,0 +1,258 @@
+export interface LatLng {
+  lat: number;
+  lng: number;
+}
+
+export type TransportMode =
+  | 'walk'
+  | 'train'
+  | 'car'
+  | 'bus'
+  | 'bicycle'
+  | 'flight'
+  | 'ferry'
+  | 'other';
+
+export type SemanticPlaceType =
+  | 'home'
+  | 'work'
+  | 'searched'
+  | 'other';
+
+export type SourceFormat =
+  | 'android-timeline'
+  | 'ios-location-history'
+  | 'takeout-semantic'
+  | 'takeout-records'
+  | 'mixed';
+
+export interface VisitRecord {
+  id: string;
+  startMs: number;
+  endMs: number;
+  durationMin: number;
+  localDate: string; // YYYY-MM-DD in local timezone of record
+  localYear: number;
+  localMonth: number; // 1-12
+  lat: number;
+  lng: number;
+  placeId?: string;
+  placeName?: string;
+  address?: string;
+  semanticType: SemanticPlaceType;
+  probability?: number;
+}
+
+export interface ActivityRecord {
+  id: string;
+  startMs: number;
+  endMs: number;
+  durationMin: number;
+  localDate: string; // YYYY-MM-DD
+  localYear: number;
+  localMonth: number; // 1-12
+  mode: TransportMode;
+  rawMode: string;
+  distanceMeters: number;
+  start?: LatLng;
+  end?: LatLng;
+  waypoints?: LatLng[];
+  probability?: number;
+}
+
+export interface PathPoint {
+  lat: number;
+  lng: number;
+  timeMs: number;
+}
+
+export interface PathSegment {
+  id: string;
+  startMs: number;
+  endMs: number;
+  localDate: string;
+  localYear: number;
+  localMonth: number;
+  points: PathPoint[];
+}
+
+export interface TripMemoryHint {
+  startMs: number;
+  endMs: number;
+  localStartDate: string;
+  localEndDate: string;
+  distanceFromOriginKms?: number;
+  destinationPlaceIds: string[];
+}
+
+export interface FrequentPlace {
+  placeId?: string;
+  lat: number;
+  lng: number;
+  semanticType: SemanticPlaceType;
+}
+
+export interface ParsedTimelineData {
+  sourceFiles: string[];
+  formats: SourceFormat[];
+  visits: VisitRecord[];
+  activities: ActivityRecord[];
+  paths: PathSegment[];
+  tripHints: TripMemoryHint[];
+  frequentPlaces: FrequentPlace[];
+  minDate: string | null;
+  maxDate: string | null;
+  availableYears: number[];
+  availableMonthsByYear: Record<number, number[]>;
+  rawSegmentCount: number;
+}
+
+export type PeriodMode = 'all' | 'year' | 'month';
+
+export interface PeriodFilter {
+  mode: PeriodMode;
+  year: number;
+  month: number; // 1-12
+}
+
+export interface GeoAreaInfo {
+  label: string;
+  prefecture: string;
+  country: string;
+  region: string;
+  isDomestic: boolean;
+  distanceKm: number;
+}
+
+export interface TransportModeStat {
+  mode: TransportMode;
+  label: string;
+  distanceKm: number;
+  durationMin: number;
+  count: number;
+  distanceShare: number;
+  durationShare: number;
+  avgSpeedKmh: number;
+  avgDistanceKm: number;
+}
+
+export interface TimeSeriesBucket {
+  key: string; // e.g., "2025", "2025-04", "04-12"
+  label: string; // e.g., "2025", "4月", "12日"
+  totalDistanceKm: number;
+  totalDurationMin: number;
+  visitCount: number;
+  byModeKm: Record<TransportMode, number>;
+  drillYear?: number;
+  drillMonth?: number;
+}
+
+export interface AggregatedPlace {
+  id: string;
+  placeId?: string;
+  lat: number;
+  lng: number;
+  semanticType: SemanticPlaceType;
+  displayName: string;
+  areaLabel: string;
+  prefecture: string;
+  country: string;
+  isDomestic: boolean;
+  customName?: string;
+  visitCount: number;
+  totalDurationMin: number;
+  firstVisitDate: string;
+  lastVisitDate: string;
+  distanceFromHomeKm: number | null;
+  visits: VisitRecord[];
+}
+
+export interface TripDayItem {
+  type: 'visit' | 'activity';
+  startMs: number;
+  endMs: number;
+  durationMin: number;
+  title: string;
+  subtitle?: string;
+  mode?: TransportMode;
+  distanceKm?: number;
+  lat?: number;
+  lng?: number;
+}
+
+export interface TripDaySchedule {
+  date: string;
+  items: TripDayItem[];
+}
+
+export interface DetectedTrip {
+  id: string;
+  title: string;
+  startDate: string;
+  endDate: string;
+  startMs: number;
+  endMs: number;
+  days: number;
+  nights: number;
+  prefectures: string[];
+  countries: string[];
+  isInternational: boolean;
+  maxDistanceFromHomeKm: number;
+  totalMoveDistanceKm: number;
+  modesUsed: TransportMode[];
+  visitCount: number;
+  uniqueSpotCount: number;
+  center: LatLng;
+  bounds: [LatLng, LatLng];
+  visits: VisitRecord[];
+  activities: ActivityRecord[];
+  schedule: TripDaySchedule[];
+  fromMemoryHint: boolean;
+}
+
+export interface TimelineAnalytics {
+  visits: VisitRecord[];
+  activities: ActivityRecord[];
+  paths: PathSegment[];
+  totalDistanceKm: number;
+  totalMoveDurationMin: number;
+  totalStayDurationMin: number;
+  activeDays: number;
+  uniquePlacesCount: number;
+  transportStats: TransportModeStat[];
+  timeSeries: TimeSeriesBucket[];
+  places: AggregatedPlace[];
+  homeBase: (LatLng & { areaLabel: string; source: string }) | null;
+  trips: DetectedTrip[];
+  visitedPrefectures: string[];
+  visitedCountries: string[];
+  longestActivity: ActivityRecord | null;
+  mostActiveBucket: TimeSeriesBucket | null;
+  weekdayDistanceKm: number;
+  weekendDistanceKm: number;
+}
+
+export const TRANSPORT_META: Record<
+  TransportMode,
+  { label: string; shortLabel: string; color: string; bgTint: string }
+> = {
+  walk: { label: '徒歩・ランニング', shortLabel: '徒歩', color: '#0F766E', bgTint: '#CCFBF1' },
+  train: { label: '電車・地下鉄', shortLabel: '電車', color: '#2563EB', bgTint: '#DBEAFE' },
+  car: { label: '車・タクシー', shortLabel: '車', color: '#D97706', bgTint: '#FEF3C7' },
+  bus: { label: 'バス', shortLabel: 'バス', color: '#7C3AED', bgTint: '#EDE9FE' },
+  bicycle: { label: '自転車', shortLabel: '自転車', color: '#16A34A', bgTint: '#DCFCE7' },
+  flight: { label: '飛行機', shortLabel: '飛行機', color: '#0284C7', bgTint: '#E0F2FE' },
+  ferry: { label: '船・フェリー', shortLabel: '船', color: '#0891B2', bgTint: '#CFFAFE' },
+  other: { label: 'その他', shortLabel: 'その他', color: '#64748B', bgTint: '#F1F5F9' },
+};
+
+export const TRANSPORT_ORDER: TransportMode[] = [
+  'walk',
+  'train',
+  'car',
+  'bus',
+  'bicycle',
+  'flight',
+  'ferry',
+  'other',
+];
