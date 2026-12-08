@@ -407,15 +407,20 @@ export async function exportTrajectoryVideo({
       : null;
 
     // Full 3-phase cinema duration scaled cleanly by chosen playback speed (0.5x / 0.75x / 1x / 2x)
+    const dwellExtraMs = cameraPlan.dwells.length * (track.isPeriodTrack ? 500 : 850);
     const baseTotalMs =
-      durationMs ??
-      (track.isPeriodTrack
-        ? Math.min(14500, Math.max(9500, 6600 + track.outingCount * 540))
-        : 8200);
+      (durationMs ??
+        (track.isPeriodTrack
+          ? Math.min(15000, Math.max(9800, 6800 + track.outingCount * 540))
+          : 8400)) + dwellExtraMs;
     const safeSpeed = Math.max(0.4, Math.min(2.5, speed || 1));
-    const totalMs = Math.min(28000, Math.max(4000, Math.round(baseTotalMs / safeSpeed)));
+    const totalMs = Math.min(30000, Math.max(4000, Math.round(baseTotalMs / safeSpeed)));
 
-    const drawCompositeFrame = (routeProgress: number, clockMs: number) => {
+    const drawCompositeFrame = (
+      routeProgress: number,
+      clockMs: number,
+      activeDwell: ReturnType<typeof sampleCinemaCamera>['activeDwell']
+    ) => {
       ctx.fillStyle = isDark ? '#0b1220' : '#eaeff3';
       ctx.fillRect(0, 0, outW, outH);
       try {
@@ -429,7 +434,19 @@ export async function exportTrajectoryVideo({
         ctx.fillRect(0, 0, outW, outH);
       }
 
-      const frame = sampleCinemaFrame(track, routeProgress);
+      const rawFrame = sampleCinemaFrame(track, routeProgress);
+      const frame = activeDwell
+        ? {
+            ...rawFrame,
+            currentTimeMs:
+              activeDwell.stayStartMs +
+              (activeDwell.stayEndMs - activeDwell.stayStartMs) * activeDwell.dwellProgress,
+            currentAreaLabel:
+              track.stops.find((s) => s.code === activeDwell.stopCode)?.fullLabel ??
+              rawFrame.currentAreaLabel,
+          }
+        : rawFrame;
+
       drawGlowingTrajectory({
         ctx,
         width: outW,
@@ -442,13 +459,14 @@ export async function exportTrajectoryVideo({
         clockMs,
         scaleFactor,
         fixedCalloutOffsets,
+        activeOvernightDwell: activeDwell,
       });
 
       drawVideoHudOverlay(ctx, outW, outH, track, frame);
     };
 
     // Paint initial overview frame before attaching captureStream so first frame is never blank
-    drawCompositeFrame(0, 0);
+    drawCompositeFrame(0, 0, null);
 
     stream = outCanvas.captureStream(30);
     const started = createAndStartRecorder(stream, candidates);
@@ -515,7 +533,7 @@ export async function exportTrajectoryVideo({
         await nextAnimationFrame();
       }
 
-      drawCompositeFrame(camSample.routeProgress, performance.now() - startWallMs);
+      drawCompositeFrame(camSample.routeProgress, performance.now() - startWallMs, camSample.activeDwell);
 
       const pct = Math.min(99, Math.round(timelineT * 100));
       if (pct !== lastReportedPct) {

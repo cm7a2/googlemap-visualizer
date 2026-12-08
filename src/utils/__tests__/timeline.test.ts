@@ -752,5 +752,21 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     const overnightStateEnd = frameEnd.stopStates.find((s) => s.code === overnightStop!.code);
     expect(dayStateEnd?.visibilityAlpha).toBe(0);
     expect(overnightStateEnd?.visibilityAlpha).toBe(1);
+
+    // Overnight dwell choreography: pauses routeProgress AND centers the camera directly on the overnight pin!
+    expect(plan.dwells.length).toBeGreaterThanOrEqual(1);
+    const firstDwell = plan.dwells[0];
+    const dwellT1 = firstDwell.dwellStartT + (firstDwell.dwellEndT - firstDwell.dwellStartT) * 0.2;
+    const dwellT2 = firstDwell.dwellStartT + (firstDwell.dwellEndT - firstDwell.dwellStartT) * 0.8;
+    const sample1 = sampleCinemaCamera(plan, dwellT1);
+    const sample2 = sampleCinemaCamera(plan, dwellT2);
+    expect(sample1.activeDwell?.stopCode).toBe(firstDwell.stopCode);
+    expect(sample2.activeDwell?.stopCode).toBe(firstDwell.stopCode);
+    // Route orb holds steady while dwelling at the overnight location
+    expect(sample2.routeProgress).toBeCloseTo(sample1.routeProgress, 5);
+    // Camera centers squarely on the overnight location!
+    expect(Math.abs(sample1.pose.lng - firstDwell.center.lng)).toBeLessThan(0.05);
+    expect(Math.abs(sample1.pose.lat - firstDwell.center.lat)).toBeLessThan(0.05);
+    expect(sample2.activeDwell!.dwellProgress).toBeGreaterThan(sample1.activeDwell!.dwellProgress);
   });
 });

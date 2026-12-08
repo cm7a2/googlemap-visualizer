@@ -1,3 +1,4 @@
+import type { LatLng } from '../types/timeline';
 import type { AnimatedOutingTrack } from './routeAnimation';
 
 export interface CameraPose {
@@ -8,26 +9,53 @@ export interface CameraPose {
   bearing: number;
 }
 
+export interface OvernightDwellEvent {
+  stopCode: string;
+  shortLabel: string;
+  center: LatLng;
+  reachProgress: number; // 0..1 along route
+  dwellStartT: number; // 0..1 along cinema timeline
+  dwellEndT: number; // 0..1 along cinema timeline
+  stayStartMs: number;
+  stayEndMs: number;
+  mx: number;
+  my: number;
+  dwellZoom: number;
+}
+
+export interface ActiveOvernightDwell {
+  stopCode: string;
+  shortLabel: string;
+  center: LatLng;
+  dwellProgress: number; // 0..1 inside the pause
+  stayStartMs: number;
+  stayEndMs: number;
+}
+
 export interface CinemaCameraSample {
   pose: CameraPose;
   routeProgress: number;
   phase: 'opening' | 'follow' | 'closing';
+  activeDwell: ActiveOvernightDwell | null;
 }
 
 export interface CinemaCameraPlan {
   overview: CameraPose;
-  samples: Array<{
+  dwells: OvernightDwellEvent[];
+  timelineSamples: Array<{
     mx: number;
     my: number;
     zoom: number;
-    rawMx: number;
-    rawMy: number;
+    pitch: number;
+    bearing: number;
   }>;
   viewportWidth: number;
   viewportHeight: number;
-  followPitch: number;
-  followBearing: number;
 }
+
+const TRAVEL_START_T = 0.06;
+const TRAVEL_END_T = 0.86;
+const TRAVEL_SPAN_T = TRAVEL_END_T - TRAVEL_START_T;
 
 function smootherstep(t: number): number {
   const x = Math.max(0, Math.min(1, t));
@@ -55,26 +83,73 @@ function mercatorYToLat(my: number): number {
 }
 
 /**
- * Maps normalized cinema timeline progress `timelineT` (0..1) into route progress (0..1):
- * - 0.00..0.06: opening hold on full overview (routeProgress = 0)
- * - 0.06..0.86: smooth travel along the entire route (routeProgress 0 -> 1)
- * - 0.86..1.00: closing pull-back & hero hold on full overview (routeProgress = 1)
+ * Fallback linear timeline -> routeProgress mapping when no camera plan is initialized yet.
  */
 export function timelineToRouteProgress(timelineT: number): number {
   const t = Math.max(0, Math.min(1, timelineT));
-  const startT = 0.06;
-  const endT = 0.86;
-  if (t <= startT) return 0;
-  if (t >= endT) return 1;
-  return (t - startT) / (endT - startT);
+  if (t <= TRAVEL_START_T) return 0;
+  if (t >= TRAVEL_END_T) return 1;
+  return (t - TRAVEL_START_T) / TRAVEL_SPAN_T;
 }
 
 /**
- * Inverse mapping so scrubbing or initial jump can find the timeline position for a route progress.
+ * Evaluates exact route progress (with brief pauses at overnight stays!) and any active overnight dwell
+ * for a given normalized cinema timeline position `timelineT` in [0, 1].
  */
-export function routeProgressToTimeline(routeProgress: number): number {
-  const p = Math.max(0, Math.min(1, routeProgress));
-  return 0.06 + p * 0.8;
+export function evaluateTimelineWithDwells(
+  dwells: OvernightDwellEvent[],
+  rawTimelineT: number
+): { routeProgress: number; activeDwell: ActiveOvernightDwell | null } {
+  const t = Math.max(0, Math.min(1, rawTimelineT));
+  if (t <= TRAVEL_START_T) {
+    return { routeProgress: 0, activeDwell: null };
+  }
+  if (t >= TRAVEL_END_T) {
+    return { routeProgress: 1, activeDwell: null };
+  }
+  if (dwells.length === 0) {
+    return {
+      routeProgress: (t - TRAVEL_START_T) / TRAVEL_SPAN_T,
+      activeDwell: null,
+    };
+  }
+
+  let prevT = TRAVEL_START_T;
+  let prevP = 0;
+
+  for (const d of dwells) {
+    if (t < d.dwellStartT) {
+      const spanT = Math.max(1e-6, d.dwellStartT - prevT);
+      const frac = Math.max(0, Math.min(1, (t - prevT) / spanT));
+      return {
+        routeProgress: prevP + (d.reachProgress - prevP) * frac,
+        activeDwell: null,
+      };
+    }
+    if (t <= d.dwellEndT) {
+      const spanD = Math.max(1e-6, d.dwellEndT - d.dwellStartT);
+      return {
+        routeProgress: d.reachProgress,
+        activeDwell: {
+          stopCode: d.stopCode,
+          shortLabel: d.shortLabel,
+          center: d.center,
+          dwellProgress: Math.max(0, Math.min(1, (t - d.dwellStartT) / spanD)),
+          stayStartMs: d.stayStartMs,
+          stayEndMs: d.stayEndMs,
+        },
+      };
+    }
+    prevT = d.dwellEndT;
+    prevP = d.reachProgress;
+  }
+
+  const tailSpanT = Math.max(1e-6, TRAVEL_END_T - prevT);
+  const tailFrac = Math.max(0, Math.min(1, (t - prevT) / tailSpanT));
+  return {
+    routeProgress: prevP + (1 - prevP) * tailFrac,
+    activeDwell: null,
+  };
 }
 
 /**
@@ -164,7 +239,6 @@ function maxSafeZoomForDelta(
   viewportHeight: number
 ): number {
   const safeHalfW = Math.max(80, viewportWidth * 0.34);
-  // Extra vertical safety margin accounts for top-left HUD, bottom playback dock, and ~44deg oblique pitch foreshortening
   const safeHalfH = Math.max(90, viewportHeight * 0.25) * 0.72;
 
   const zoomX = dx > 1e-7 ? Math.log2(safeHalfW / (512 * dx)) : 14;
@@ -173,12 +247,95 @@ function maxSafeZoomForDelta(
 }
 
 /**
- * Pre-computes a zero-phase Gaussian-smoothed cinema camera trajectory with a mathematical
- * safe-frame zoom envelope so:
- * 1. Opening starts cleanly on the full overview (all visited municipalities visible)
- * 2. Follow phase glides smoothly without corner jitter AND dynamically pulls back zoom
- *    ahead of fast jumps so the moving beam AND its destination NEVER clip off-screen
- * 3. Closing pulls smoothly back out to the full overview upon arrival.
+ * Selects chronologically spaced overnight stay dwell events along the travel timeline
+ * so the animation briefly pauses and smoothly centers the screen on each overnight stay.
+ */
+function buildOvernightDwells(
+  track: AnimatedOutingTrack,
+  overviewZoom: number,
+  maxFollowZoom: number
+): OvernightDwellEvent[] {
+  const rawOvernight = track.stops
+    .filter((s) => s.isOvernight)
+    .sort((a, b) => a.reachProgress - b.reachProgress);
+
+  if (rawOvernight.length === 0) return [];
+
+  // Deduplicate stops that occur nearly at the same progress (< 2.5% apart) and cap total count for crisp pacing
+  const selected: typeof rawOvernight = [];
+  for (const s of rawOvernight) {
+    const p = Math.max(0.05, Math.min(0.95, s.reachProgress));
+    const prev = selected[selected.length - 1];
+    if (prev && Math.abs(p - Math.max(0.05, Math.min(0.95, prev.reachProgress))) < 0.025) {
+      if (s.durationMin > prev.durationMin) {
+        selected[selected.length - 1] = s;
+      }
+    } else {
+      selected.push(s);
+    }
+  }
+
+  // On huge full-year tracks with > 8 overnight destinations, prioritize longest stays while preserving chronological order
+  let capped = selected;
+  if (capped.length > 8) {
+    const topCodes = new Set(
+      [...capped]
+        .sort((a, b) => b.durationMin - a.durationMin)
+        .slice(0, 8)
+        .map((s) => s.code)
+    );
+    capped = capped.filter((s) => topCodes.has(s.code));
+  }
+
+  const maxDwellBudgetT = track.isPeriodTrack ? 0.24 : 0.22;
+  const perDwellT = Math.min(track.isPeriodTrack ? 0.048 : 0.082, maxDwellBudgetT / capped.length);
+  const activeTravelT = TRAVEL_SPAN_T - perDwellT * capped.length;
+
+  const dwellZoom = Math.min(
+    10.8,
+    Math.max(maxFollowZoom, overviewZoom + Math.min(2.4, Math.max(1.1, (10.2 - overviewZoom) * 0.56)))
+  );
+
+  const dwells: OvernightDwellEvent[] = [];
+  let accumDwellT = 0;
+
+  for (const stop of capped) {
+    const p = Math.max(0.05, Math.min(0.95, stop.reachProgress));
+    const dwellStartT = TRAVEL_START_T + p * activeTravelT + accumDwellT;
+    const dwellEndT = dwellStartT + perDwellT;
+    accumDwellT += perDwellT;
+
+    const overnightStay =
+      stop.stays.find((st) => st.isOvernight) ??
+      stop.stays[0] ?? {
+        startMs: track.startMs,
+        endMs: track.endMs,
+      };
+
+    dwells.push({
+      stopCode: stop.code,
+      shortLabel: stop.shortLabel,
+      center: stop.center,
+      reachProgress: p,
+      dwellStartT,
+      dwellEndT,
+      stayStartMs: overnightStay.startMs,
+      stayEndMs: overnightStay.endMs,
+      mx: lngToMercatorX(stop.center.lng),
+      my: latToMercatorY(stop.center.lat),
+      dwellZoom,
+    });
+  }
+
+  return dwells;
+}
+
+/**
+ * Pre-computes a zero-phase Gaussian-smoothed cinema camera trajectory with:
+ * 1. Opening full overview (all visited municipalities visible)
+ * 2. Smooth zoomed aerial follow with safe-frame containment (never clips destinations)
+ * 3. Smooth screen-centered brief pauses ("宿泊") at every overnight stay location
+ * 4. Closing pullback to full overview.
  */
 export function buildCinemaCameraPlan(
   track: AnimatedOutingTrack,
@@ -193,7 +350,6 @@ export function buildCinemaCameraPlan(
   const vw = Math.max(240, viewport.width);
   const vh = Math.max(320, viewport.height);
 
-  // Target zoom boost during follow: larger boost for wide full-year/long trips, subtle boost for local outings
   const zoomHeadroom = Math.max(0.45, Math.min(2.3, (10.4 - overview.zoom) * 0.52));
   const maxFollowZoom = Math.min(10.8, overview.zoom + zoomHeadroom);
   const flightFollowZoom = Math.min(maxFollowZoom, overview.zoom + Math.min(0.85, zoomHeadroom * 0.42));
@@ -209,12 +365,10 @@ export function buildCinemaCameraPlan(
     rawZoom[i] = pt.isFlight ? flightFollowZoom : maxFollowZoom;
   }
 
-  // Zero-phase Gaussian smoothing eliminates corner twitching while keeping camera closer to the orb
   const posSigma = track.isPeriodTrack ? 8.5 : 7.0;
   const smoothMx = gaussianSmoothSeries(rawMx, posSigma);
   const smoothMy = gaussianSmoothSeries(rawMy, posSigma);
 
-  // Slight overview gravity (3%) keeps wide balance without dragging destinations out of frame
   const overviewPull = 0.03;
   const camMx = new Array<number>(N);
   const camMy = new Array<number>(N);
@@ -223,8 +377,6 @@ export function buildCinemaCameraPlan(
     camMy[i] = smoothMy[i] * (1 - overviewPull) + overviewMy * overviewPull;
   }
 
-  // Safe-frame zoom envelope: guarantee BOTH current orb AND upcoming destination (look-ahead window)
-  // stay strictly inside the viewport safe zone at every single sample!
   const lookAheadSteps = track.isPeriodTrack ? 5 : 6;
   const lookBackSteps = 2;
   const strictSafeZoom = new Array<number>(N);
@@ -243,8 +395,6 @@ export function buildCinemaCameraPlan(
     strictSafeZoom[i] = Math.max(overview.zoom, Math.min(rawZoom[i], safeZ));
   }
 
-  // Pre-anticipate zoom pullouts smoothly using a rolling minimum + Gaussian smooth,
-  // then enforce `Math.min(smoothed, strictSafeZoom)` so it NEVER clips even at peak speed!
   const envRadius = 6;
   const preEnvelope = new Array<number>(N);
   for (let i = 0; i < N; i++) {
@@ -275,92 +425,196 @@ export function buildCinemaCameraPlan(
     };
   }
 
+  const dwells = buildOvernightDwells(track, overview.zoom, maxFollowZoom);
+  const followPitch = Math.min(46, overview.pitch + 6);
+  const followBearing = overview.bearing - 2;
+
+  // Pre-compute M = 240 uniform timelineT samples (0..1) combining opening overview,
+  // smooth follow, screen-centered overnight dwells, closing overview, and safe-frame zoom smoothing!
+  const M = 240;
+  const tMx = new Array<number>(M);
+  const tMy = new Array<number>(M);
+  const tPitch = new Array<number>(M);
+  const tBearing = new Array<number>(M);
+  const tDesiredZoom = new Array<number>(M);
+  const tStrictSafeZoom = new Array<number>(M);
+  const rampT = 0.06;
+
+  for (let k = 0; k < M; k++) {
+    const t = k / (M - 1);
+    const { routeProgress } = evaluateTimelineWithDwells(dwells, t);
+
+    let followWeight = 0;
+    if (t <= 0.04) {
+      followWeight = 0;
+    } else if (t < 0.16) {
+      followWeight = smootherstep((t - 0.04) / 0.12);
+    } else if (t <= 0.85) {
+      followWeight = 1;
+    } else if (t < 0.96) {
+      followWeight = 1 - smootherstep((t - 0.85) / 0.11);
+    } else {
+      followWeight = 0;
+    }
+
+    if (followWeight <= 0.0001) {
+      tMx[k] = overviewMx;
+      tMy[k] = overviewMy;
+      tPitch[k] = overview.pitch;
+      tBearing[k] = overview.bearing;
+      tDesiredZoom[k] = overview.zoom;
+      tStrictSafeZoom[k] = overview.zoom;
+      continue;
+    }
+
+    const idxF = routeProgress * (N - 1);
+    const i0 = Math.floor(idxF);
+    const i1 = Math.min(N - 1, i0 + 1);
+    const f = idxF - i0;
+    const s0 = samples[i0];
+    const s1 = samples[i1];
+
+    let fMx = s0.mx + (s1.mx - s0.mx) * f;
+    let fMy = s0.my + (s1.my - s0.my) * f;
+    let fZoom = s0.zoom + (s1.zoom - s0.zoom) * f;
+    const orbMx = s0.rawMx + (s1.rawMx - s0.rawMx) * f;
+    const orbMy = s0.rawMy + (s1.rawMy - s0.rawMy) * f;
+
+    let maxDwellWeight = 0;
+    let bestDwell: OvernightDwellEvent | null = null;
+    for (const d of dwells) {
+      let w = 0;
+      if (t >= d.dwellStartT && t <= d.dwellEndT) {
+        w = 1;
+      } else if (t >= d.dwellStartT - rampT && t < d.dwellStartT) {
+        w = smootherstep((t - (d.dwellStartT - rampT)) / rampT);
+      } else if (t > d.dwellEndT && t <= d.dwellEndT + rampT) {
+        w = 1 - smootherstep((t - d.dwellEndT) / rampT);
+      }
+      if (w > maxDwellWeight) {
+        maxDwellWeight = w;
+        bestDwell = d;
+      }
+    }
+
+    if (bestDwell && maxDwellWeight > 0) {
+      fMx = fMx + (bestDwell.mx - fMx) * maxDwellWeight;
+      fMy = fMy + (bestDwell.my - fMy) * maxDwellWeight;
+      fZoom = fZoom + (bestDwell.dwellZoom - fZoom) * maxDwellWeight;
+    }
+
+    const mx = overviewMx + (fMx - overviewMx) * followWeight;
+    const my = overviewMy + (fMy - overviewMy) * followWeight;
+    const desiredZ = overview.zoom + (fZoom - overview.zoom) * followWeight;
+
+    const orbDx = Math.abs(orbMx - mx);
+    const orbDy = Math.abs(orbMy - my);
+    const guardDx =
+      bestDwell && maxDwellWeight > 0
+        ? Math.max(orbDx, Math.abs(bestDwell.mx - mx) * maxDwellWeight)
+        : orbDx;
+    const guardDy =
+      bestDwell && maxDwellWeight > 0
+        ? Math.max(orbDy, Math.abs(bestDwell.my - my) * maxDwellWeight)
+        : orbDy;
+
+    const safeZ = maxSafeZoomForDelta(guardDx, guardDy, vw, vh);
+    tMx[k] = mx;
+    tMy[k] = my;
+    tPitch[k] = overview.pitch + (followPitch - overview.pitch) * followWeight;
+    tBearing[k] = overview.bearing + (followBearing - overview.bearing) * followWeight;
+    tDesiredZoom[k] = desiredZ;
+    tStrictSafeZoom[k] = Math.max(overview.zoom, Math.min(desiredZ, safeZ));
+  }
+
+  // Rolling minimum + Gaussian smooth in timelineT space so zoom smoothly anticipates fast transitions with zero pops!
+  const tEnv = new Array<number>(M);
+  const tEnvRadius = 7;
+  for (let k = 0; k < M; k++) {
+    let minZ = tStrictSafeZoom[k];
+    const lo = Math.max(0, k - tEnvRadius);
+    const hi = Math.min(M - 1, k + tEnvRadius);
+    for (let j = lo; j <= hi; j++) {
+      if (tStrictSafeZoom[j] < minZ) minZ = tStrictSafeZoom[j];
+    }
+    tEnv[k] = minZ;
+  }
+  const tSmoothZoom = gaussianSmoothSeries(tEnv, 7);
+
+  const timelineSamples = new Array<{
+    mx: number;
+    my: number;
+    zoom: number;
+    pitch: number;
+    bearing: number;
+  }>(M);
+  for (let k = 0; k < M; k++) {
+    const isEndpoint = k === 0 || k === M - 1;
+    timelineSamples[k] = {
+      mx: tMx[k],
+      my: tMy[k],
+      zoom: isEndpoint
+        ? overview.zoom
+        : Math.max(overview.zoom, Math.min(tSmoothZoom[k], tStrictSafeZoom[k], tDesiredZoom[k])),
+      pitch: tPitch[k],
+      bearing: tBearing[k],
+    };
+  }
+
   return {
     overview,
-    samples,
+    dwells,
+    timelineSamples,
     viewportWidth: vw,
     viewportHeight: vh,
-    followPitch: Math.min(46, overview.pitch + 6),
-    followBearing: overview.bearing - 2,
   };
 }
 
 /**
- * Evaluates the deterministic cinema camera pose & route progress for any timelineT in [0, 1].
+ * Evaluates the deterministic cinema camera pose, route progress (with overnight pauses!),
+ * and active overnight dwell metadata for any timelineT in [0, 1] in O(1) time.
  */
 export function sampleCinemaCamera(
   plan: CinemaCameraPlan,
   rawTimelineT: number
 ): CinemaCameraSample {
   const t = Math.max(0, Math.min(1, rawTimelineT));
-  const routeProgress = timelineToRouteProgress(t);
+  const { routeProgress, activeDwell } = evaluateTimelineWithDwells(plan.dwells, t);
 
-  // Blend factor: 0 = full overview, 1 = zoomed aerial follow
-  let followWeight = 0;
   let phase: CinemaCameraSample['phase'] = 'follow';
-  if (t <= 0.04) {
-    followWeight = 0;
+  if (t < 0.16) {
     phase = 'opening';
-  } else if (t < 0.17) {
-    followWeight = smootherstep((t - 0.04) / 0.13);
-    phase = 'opening';
-  } else if (t <= 0.83) {
-    followWeight = 1;
-    phase = 'follow';
-  } else if (t < 0.96) {
-    followWeight = 1 - smootherstep((t - 0.83) / 0.13);
-    phase = 'closing';
-  } else {
-    followWeight = 0;
+  } else if (t > 0.85) {
     phase = 'closing';
   }
 
-  if (followWeight <= 0.0001) {
+  if (t <= 0.04 || t >= 0.96) {
     return {
       pose: { ...plan.overview },
       routeProgress,
       phase,
+      activeDwell: null,
     };
   }
 
-  const idxF = routeProgress * (plan.samples.length - 1);
+  const samples = plan.timelineSamples;
+  const idxF = t * (samples.length - 1);
   const i0 = Math.floor(idxF);
-  const i1 = Math.min(plan.samples.length - 1, i0 + 1);
+  const i1 = Math.min(samples.length - 1, i0 + 1);
   const f = idxF - i0;
-  const s0 = plan.samples[i0];
-  const s1 = plan.samples[i1];
-
-  const followMx = s0.mx + (s1.mx - s0.mx) * f;
-  const followMy = s0.my + (s1.my - s0.my) * f;
-  const followZoom = s0.zoom + (s1.zoom - s0.zoom) * f;
-  const orbMx = s0.rawMx + (s1.rawMx - s0.rawMx) * f;
-  const orbMy = s0.rawMy + (s1.rawMy - s0.rawMy) * f;
-
-  const ovMx = lngToMercatorX(plan.overview.lng);
-  const ovMy = latToMercatorY(plan.overview.lat);
-
-  const mx = ovMx + (followMx - ovMx) * followWeight;
-  const my = ovMy + (followMy - ovMy) * followWeight;
-  let zoom = plan.overview.zoom + (followZoom - plan.overview.zoom) * followWeight;
-
-  // Final safety guard during opening/closing blend transitions too so the orb NEVER clips off-screen
-  const blendSafeZ = maxSafeZoomForDelta(
-    Math.abs(orbMx - mx),
-    Math.abs(orbMy - my),
-    plan.viewportWidth,
-    plan.viewportHeight
-  );
-  zoom = Math.max(plan.overview.zoom, Math.min(zoom, blendSafeZ));
+  const s0 = samples[i0];
+  const s1 = samples[i1];
 
   return {
     pose: {
-      lng: mercatorXToLng(mx),
-      lat: mercatorYToLat(my),
-      zoom,
-      pitch: plan.overview.pitch + (plan.followPitch - plan.overview.pitch) * followWeight,
-      bearing: plan.overview.bearing + (plan.followBearing - plan.overview.bearing) * followWeight,
+      lng: mercatorXToLng(s0.mx + (s1.mx - s0.mx) * f),
+      lat: mercatorYToLat(s0.my + (s1.my - s0.my) * f),
+      zoom: s0.zoom + (s1.zoom - s0.zoom) * f,
+      pitch: s0.pitch + (s1.pitch - s0.pitch) * f,
+      bearing: s0.bearing + (s1.bearing - s0.bearing) * f,
     },
     routeProgress,
     phase,
+    activeDwell,
   };
 }

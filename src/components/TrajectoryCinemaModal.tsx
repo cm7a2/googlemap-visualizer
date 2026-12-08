@@ -29,6 +29,7 @@ import {
 import type { HomeBaseInfo } from '../utils/analytics';
 import {
   buildCinemaCameraPlan,
+  evaluateTimelineWithDwells,
   sampleCinemaCamera,
   timelineToRouteProgress,
   type CameraPose,
@@ -370,8 +371,21 @@ export function TrajectoryCinemaModal({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      const routeProgress = timelineToRouteProgress(timelineT);
+      const plan = cameraPlanRef.current;
+      const { routeProgress, activeDwell } = plan
+        ? evaluateTimelineWithDwells(plan.dwells, timelineT)
+        : { routeProgress: timelineToRouteProgress(timelineT), activeDwell: null };
       const frame = sampleCinemaFrame(track, routeProgress);
+
+      // During an overnight stay dwell, smoothly sweep the HUD clock from check-in through the night to next morning!
+      const displayTimeMs = activeDwell
+        ? activeDwell.stayStartMs +
+          (activeDwell.stayEndMs - activeDwell.stayStartMs) * activeDwell.dwellProgress
+        : frame.currentTimeMs;
+      const displayAreaLabel = activeDwell
+        ? track.stops.find((s) => s.code === activeDwell.stopCode)?.fullLabel ??
+          frame.currentAreaLabel
+        : frame.currentAreaLabel;
 
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -389,6 +403,7 @@ export function TrajectoryCinemaModal({
         clockMs,
         scaleFactor: 1,
         fixedCalloutOffsets: fixedCalloutsRef.current,
+        activeOvernightDwell: activeDwell,
       });
 
       ctx.restore();
@@ -397,9 +412,9 @@ export function TrajectoryCinemaModal({
       if (syncReactHud) {
         lastHudSyncMsRef.current = now;
         setHudProgress(timelineT);
-        setHudTimeMs(frame.currentTimeMs);
+        setHudTimeMs(displayTimeMs);
         setHudDistanceKm(frame.traveledKm);
-        setHudAreaLabel(frame.currentAreaLabel);
+        setHudAreaLabel(displayAreaLabel);
         setHudOutingTitle(frame.activeOutingTitle);
         if (sliderElRef.current) {
           sliderElRef.current.value = String(Math.round(timelineT * 1000));
@@ -407,13 +422,13 @@ export function TrajectoryCinemaModal({
       } else if (now - lastHudSyncMsRef.current > 60) {
         // Direct DOM text updates during 60fps playback -> ZERO React re-render overhead!
         lastHudSyncMsRef.current = now;
-        const { dateLine, timeLine } = formatCinemaDateParts(frame.currentTimeMs);
+        const { dateLine, timeLine } = formatCinemaDateParts(displayTimeMs);
         if (hudDateElRef.current) hudDateElRef.current.textContent = dateLine;
         if (hudTimeElRef.current) hudTimeElRef.current.textContent = timeLine;
         if (hudDistElRef.current) {
           hudDistElRef.current.textContent = formatCinemaDistanceKm(frame.traveledKm);
         }
-        if (hudAreaElRef.current) hudAreaElRef.current.textContent = frame.currentAreaLabel;
+        if (hudAreaElRef.current) hudAreaElRef.current.textContent = displayAreaLabel;
         if (hudOutingElRef.current) hudOutingElRef.current.textContent = frame.activeOutingTitle;
         if (sliderElRef.current) sliderElRef.current.value = String(Math.round(timelineT * 1000));
       }
@@ -663,10 +678,13 @@ export function TrajectoryCinemaModal({
 
   // Continuous 60fps requestAnimationFrame loop driving smooth 3-phase cinema camera & glowing trajectory
   useEffect(() => {
-    // Fluid 3-phase duration (opening overview + zoomed aerial follow + closing overview pullback)
-    const baseDurationMs = track.isPeriodTrack
-      ? Math.min(15500, Math.max(10000, 7200 + track.outingCount * 560))
-      : Math.min(10000, Math.max(7200, 6200 + track.legs.length * 400));
+    // Fluid 3-phase duration (opening overview + zoomed aerial follow + overnight dwells + closing overview pullback)
+    const overnightCount = Math.min(8, track.stops.filter((s) => s.isOvernight).length);
+    const dwellExtraMs = overnightCount * (track.isPeriodTrack ? 550 : 900);
+    const baseDurationMs =
+      (track.isPeriodTrack
+        ? Math.min(16000, Math.max(10500, 7400 + track.outingCount * 560))
+        : Math.min(10200, Math.max(7400, 6400 + track.legs.length * 400))) + dwellExtraMs;
 
     lastFrameMsRef.current = performance.now();
 
@@ -921,7 +939,11 @@ export function TrajectoryCinemaModal({
     const tapX = e.clientX - rect.left;
     const tapY = e.clientY - rect.top;
 
-    const frame = sampleCinemaFrame(track, timelineToRouteProgress(progressRef.current));
+    const plan = cameraPlanRef.current;
+    const { routeProgress } = plan
+      ? evaluateTimelineWithDwells(plan.dwells, progressRef.current)
+      : { routeProgress: timelineToRouteProgress(progressRef.current) };
+    const frame = sampleCinemaFrame(track, routeProgress);
     const stateByCode = new Map(frame.stopStates.map((s) => [s.code, s]));
 
     let bestStop: TrackStop | null = null;

@@ -1,4 +1,5 @@
 import type { LatLng } from '../types/timeline';
+import type { ActiveOvernightDwell } from './cinemaCamera';
 import type { AnimatedOutingTrack, CinemaFrameSample } from './routeAnimation';
 
 export type ProjectFn = (lngLat: [number, number]) => { x: number; y: number };
@@ -305,6 +306,7 @@ export interface DrawTrajectoryOptions {
   clockMs: number;
   scaleFactor?: number;
   fixedCalloutOffsets?: Map<string, FixedCalloutOffset>;
+  activeOvernightDwell?: ActiveOvernightDwell | null;
 }
 
 /**
@@ -387,6 +389,7 @@ export function drawGlowingTrajectory({
   clockMs,
   scaleFactor = 1,
   fixedCalloutOffsets,
+  activeOvernightDwell = null,
 }: DrawTrajectoryOptions): void {
   const s = scaleFactor;
 
@@ -764,44 +767,114 @@ export function drawGlowingTrajectory({
 
   ctx.restore();
 
-  // 6. Radiant Moving Light Orb (Starburst Head)
-  const head = project(frame.headPoint);
+  // 6. Radiant Moving Light Orb (or Warm Centered Overnight Stay Pulse during dwell!)
+  const head = activeOvernightDwell
+    ? project([activeOvernightDwell.center.lng, activeOvernightDwell.center.lat])
+    : project(frame.headPoint);
   const pulse = 1 + 0.14 * Math.sin(clockMs / 150);
 
-  ctx.save();
-  if (isDark) {
-    ctx.globalCompositeOperation = 'lighter';
+  if (activeOvernightDwell) {
+    const dp = activeOvernightDwell.dwellProgress;
+    const envelope = Math.sin(Math.max(0, Math.min(1, dp)) * Math.PI); // 0 -> 1 -> 0 smooth bell
+
+    ctx.save();
+    if (isDark) {
+      ctx.globalCompositeOperation = 'lighter';
+    }
+
+    // Warm golden-orange overnight sanctuary halo
+    const auraR = (34 + 14 * envelope) * s;
+    const auraGrad = ctx.createRadialGradient(head.x, head.y, 2 * s, head.x, head.y, auraR);
+    auraGrad.addColorStop(0, '#fff7ed');
+    auraGrad.addColorStop(0.28, '#fb923c');
+    auraGrad.addColorStop(0.62, '#f97316');
+    auraGrad.addColorStop(1, 'rgba(249, 115, 22, 0)');
+    ctx.fillStyle = auraGrad;
+    ctx.globalAlpha = (isDark ? 0.92 : 0.72) * (0.45 + 0.55 * envelope);
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, auraR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Two gentle concentric overnight pulse waves
+    const wave1 = (dp * 1.45) % 1;
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, (10 + wave1 * 38) * s, 0, Math.PI * 2);
+    ctx.strokeStyle = '#fb923c';
+    ctx.globalAlpha = (1 - wave1) * 0.85 * envelope;
+    ctx.lineWidth = 2.4 * s;
+    ctx.stroke();
+
+    const wave2 = ((dp + 0.35) * 1.45) % 1;
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, (10 + wave2 * 38) * s, 0, Math.PI * 2);
+    ctx.strokeStyle = '#fde68a';
+    ctx.globalAlpha = (1 - wave2) * 0.68 * envelope;
+    ctx.lineWidth = 1.6 * s;
+    ctx.stroke();
+    ctx.restore();
+
+    // Floating warm "宿泊" storytelling pill right below the centered orange pin
+    if (envelope > 0.06) {
+      ctx.save();
+      const tagText = `宿泊 · ${activeOvernightDwell.shortLabel}`;
+      const tagFont = Math.max(11, Math.round(12 * s));
+      ctx.font = `700 ${tagFont}px "Noto Sans JP", "Plus Jakarta Sans", sans-serif`;
+      const tw = ctx.measureText(tagText).width;
+      const bw = tw + 24 * s;
+      const bh = Math.round(25 * s);
+      const bx = Math.max(12 * s, Math.min(width - 12 * s - bw, head.x - bw / 2));
+      const by = Math.max(14 * s, Math.min(height - 96 * s - bh, head.y + 18 * s));
+
+      ctx.globalAlpha = Math.min(1, envelope * 1.35);
+      drawRoundedRect(ctx, bx, by, bw, bh, 999);
+      ctx.fillStyle = isDark ? 'rgba(24, 15, 8, 0.92)' : 'rgba(255, 247, 237, 0.96)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(251, 146, 60, 0.92)';
+      ctx.lineWidth = 1.4 * s;
+      ctx.stroke();
+
+      ctx.fillStyle = isDark ? '#fed7aa' : '#c2410c';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(tagText, bx + bw / 2, by + bh / 2 + 0.5 * s);
+      ctx.restore();
+    }
+  } else {
+    ctx.save();
+    if (isDark) {
+      ctx.globalCompositeOperation = 'lighter';
+    }
+
+    const haloR = 30 * s * pulse;
+    const outerGrad = ctx.createRadialGradient(head.x, head.y, 1 * s, head.x, head.y, haloR);
+    outerGrad.addColorStop(0, '#ffffff');
+    outerGrad.addColorStop(0.22, frame.headColor);
+    outerGrad.addColorStop(0.55, frame.headGlowColor);
+    outerGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    ctx.fillStyle = outerGrad;
+    ctx.globalAlpha = isDark ? 0.95 : 0.82;
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, haloR, 0, Math.PI * 2);
+    ctx.fill();
+
+    const flareLen = 17 * s * pulse;
+    ctx.strokeStyle = '#ffffff';
+    ctx.globalAlpha = isDark ? 0.72 : 0.6;
+    ctx.lineWidth = 1.4 * s;
+    ctx.beginPath();
+    ctx.moveTo(head.x - flareLen, head.y);
+    ctx.lineTo(head.x + flareLen, head.y);
+    ctx.moveTo(head.x, head.y - flareLen);
+    ctx.lineTo(head.x, head.y + flareLen);
+    ctx.stroke();
+
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, 5.2 * s, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.restore();
   }
-
-  const haloR = 30 * s * pulse;
-  const outerGrad = ctx.createRadialGradient(head.x, head.y, 1 * s, head.x, head.y, haloR);
-  outerGrad.addColorStop(0, '#ffffff');
-  outerGrad.addColorStop(0.22, frame.headColor);
-  outerGrad.addColorStop(0.55, frame.headGlowColor);
-  outerGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-  ctx.fillStyle = outerGrad;
-  ctx.globalAlpha = isDark ? 0.95 : 0.82;
-  ctx.beginPath();
-  ctx.arc(head.x, head.y, haloR, 0, Math.PI * 2);
-  ctx.fill();
-
-  const flareLen = 17 * s * pulse;
-  ctx.strokeStyle = '#ffffff';
-  ctx.globalAlpha = isDark ? 0.72 : 0.6;
-  ctx.lineWidth = 1.4 * s;
-  ctx.beginPath();
-  ctx.moveTo(head.x - flareLen, head.y);
-  ctx.lineTo(head.x + flareLen, head.y);
-  ctx.moveTo(head.x, head.y - flareLen);
-  ctx.lineTo(head.x, head.y + flareLen);
-  ctx.stroke();
-
-  ctx.globalAlpha = 1;
-  ctx.beginPath();
-  ctx.arc(head.x, head.y, 5.2 * s, 0, Math.PI * 2);
-  ctx.fillStyle = '#ffffff';
-  ctx.fill();
-  ctx.restore();
 
   ctx.restore();
 }
