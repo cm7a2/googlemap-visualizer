@@ -1,27 +1,22 @@
 import {
-  Building2,
   Compass,
   FolderOpen,
-  Luggage,
-  Map as MapIcon,
+  Home,
   ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AreasTab } from './components/AreasTab';
 import { ImportView } from './components/ImportView';
-import { ModernMapView, type MapFocusTarget } from './components/ModernMapView';
-import { OverviewTab } from './components/OverviewTab';
+import { OutingList } from './components/OutingList';
+import { OutingMapView } from './components/OutingMapView';
 import { PeriodFilterBar } from './components/PeriodFilterBar';
-import { TripsTab } from './components/TripsTab';
 import type {
-  ActivityRecord,
   DetectedTrip,
-  MunicipalityStat,
+  OutingThresholdKm,
   ParsedTimelineData,
   PeriodFilter,
 } from './types/timeline';
 import {
+  aggregateOutingAreas,
   computeTimelineAnalytics,
   detectAllTrips,
   detectHomeBase,
@@ -30,18 +25,21 @@ import { buildSampleTimelineJson } from './utils/sampleData';
 import { parseTimelineFiles } from './utils/timelineParser';
 import type { WorkerMessage } from './workers/parseWorker';
 
-type ActiveTab = 'overview' | 'areas' | 'map' | 'trips';
+type AreaFilter =
+  | { kind: 'pref'; value: string }
+  | { kind: 'muni'; value: string }
+  | null;
 
 export default function App() {
   const [timelineData, setTimelineData] = useState<ParsedTimelineData | null>(null);
-  const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [period, setPeriod] = useState<PeriodFilter>(() => ({
     mode: 'year',
     year: new Date().getFullYear(),
     month: 1,
   }));
-  const [tripThresholdKm, setTripThresholdKm] = useState<number>(50);
-  const [mapFocus, setMapFocus] = useState<MapFocusTarget>(null);
+  const [thresholdKm, setThresholdKm] = useState<OutingThresholdKm>(30);
+  const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
+  const [areaFilter, setAreaFilter] = useState<AreaFilter>(null);
 
   // Parsing state
   const [isParsing, setIsParsing] = useState(false);
@@ -49,6 +47,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
 
   const workerRef = useRef<Worker | null>(null);
+  const mapAnchorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     return () => {
@@ -57,7 +56,6 @@ export default function App() {
   }, []);
 
   const applyParsedData = useCallback((parsed: ParsedTimelineData) => {
-    // Default to the latest year that has meaningful records ("1年の軌跡" Year-in-Review!)
     const latestYear = parsed.availableYears[0] ?? new Date().getFullYear();
     const latestMonths = parsed.availableMonthsByYear[latestYear] ?? [1];
     const latestMonth = latestMonths[latestMonths.length - 1] ?? 1;
@@ -68,8 +66,8 @@ export default function App() {
       year: latestYear,
       month: latestMonth,
     });
-    setMapFocus(null);
-    setActiveTab('overview');
+    setSelectedTripId(null);
+    setAreaFilter(null);
     setError(null);
   }, []);
 
@@ -156,19 +154,17 @@ export default function App() {
     applyParsedData(parsed);
   }, [applyParsedData]);
 
-  // Memoized global home base & full-dataset trip detection
+  // Global home base & threshold-filtered outings
   const homeBase = useMemo(
     () => (timelineData ? detectHomeBase(timelineData) : null),
     [timelineData]
   );
 
   const allTrips = useMemo(
-    () =>
-      timelineData ? detectAllTrips(timelineData, homeBase, tripThresholdKm, {}) : [],
-    [timelineData, homeBase, tripThresholdKm]
+    () => (timelineData ? detectAllTrips(timelineData, homeBase, thresholdKm, {}) : []),
+    [timelineData, homeBase, thresholdKm]
   );
 
-  // Memoized analytics for active period filter
   const analytics = useMemo(
     () =>
       timelineData
@@ -177,49 +173,53 @@ export default function App() {
     [timelineData, period, homeBase, allTrips]
   );
 
-  const handleDrillDown = useCallback((year: number, month?: number) => {
-    if (month !== undefined) {
-      setPeriod({ mode: 'month', year, month });
-    } else {
-      setPeriod((prev) => ({ ...prev, mode: 'year', year }));
+  const periodTrips = useMemo(() => analytics?.trips ?? [], [analytics]);
+
+  // Area statistics strictly derived from the active outings (都道府県・市区町村グルーピング)
+  const outingAreas = useMemo(() => aggregateOutingAreas(periodTrips), [periodTrips]);
+
+  const filteredTrips = useMemo(() => {
+    if (!areaFilter) return periodTrips;
+    if (areaFilter.kind === 'pref') {
+      return periodTrips.filter(
+        (t) => t.prefectures.includes(areaFilter.value) || t.countries.includes(areaFilter.value)
+      );
     }
-  }, []);
+    return periodTrips.filter((t) => t.municipalities.some((m) => m.code === areaFilter.value));
+  }, [periodTrips, areaFilter]);
 
-  const handleFocusMunicipalityOnMap = useCallback((municipality: MunicipalityStat) => {
-    setMapFocus({ kind: 'municipality', municipality });
-    setActiveTab('map');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  const selectedTrip: DetectedTrip | null = useMemo(() => {
+    if (!selectedTripId) return null;
+    return filteredTrips.find((t) => t.id === selectedTripId) ?? null;
+  }, [filteredTrips, selectedTripId]);
 
-  const handleViewTripOnMap = useCallback((trip: DetectedTrip) => {
-    setMapFocus({ kind: 'trip', trip });
-    setActiveTab('map');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  const totalOutingDays = useMemo(
+    () => periodTrips.reduce((sum, t) => sum + t.days, 0),
+    [periodTrips]
+  );
 
-  const handleFocusActivityOnMap = useCallback((activity: ActivityRecord) => {
-    setMapFocus({ kind: 'activity', activity });
-    setActiveTab('map');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+  const farthestOuting = useMemo(
+    () =>
+      periodTrips.reduce<DetectedTrip | null>(
+        (best, t) => (!best || t.maxDistanceFromHomeKm > best.maxDistanceFromHomeKm ? t : best),
+        null
+      ),
+    [periodTrips]
+  );
+
+  const handleSelectTrip = useCallback((trip: DetectedTrip) => {
+    setSelectedTripId(trip.id);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      mapAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   }, []);
 
   const handleResetData = useCallback(() => {
     setTimelineData(null);
-    setMapFocus(null);
+    setSelectedTripId(null);
+    setAreaFilter(null);
     setError(null);
   }, []);
-
-  const switchTab = useCallback((nextTab: ActiveTab) => {
-    setActiveTab(nextTab);
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  }, []);
-
-  const navItems: Array<{ id: ActiveTab; label: string; icon: typeof Sparkles }> = [
-    { id: 'overview', label: '1年の軌跡', icon: Sparkles },
-    { id: 'areas', label: '滞在エリア', icon: Building2 },
-    { id: 'map', label: 'マップ', icon: MapIcon },
-    { id: 'trips', label: '旅行・移動', icon: Luggage },
-  ];
 
   return (
     <div className="app-shell">
@@ -230,34 +230,14 @@ export default function App() {
               <Compass size={19} />
             </div>
             <div className="brand-text">
-              <span className="brand-title">Timeline Atlas</span>
+              <span className="brand-title">おでかけマップ</span>
               <span className="brand-subtitle">
                 {timelineData
                   ? timelineData.sourceFiles.join(', ')
-                  : '1年の軌跡 — Googleマップ タイムライン分析'}
+                  : 'Googleマップ タイムラインのおでかけ軌跡'}
               </span>
             </div>
           </div>
-
-          {timelineData && (
-            <nav className="desktop-nav" aria-label="メインナビゲーション">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.id}
-                    id={`nav-desktop-${item.id}`}
-                    type="button"
-                    className={`desktop-nav-btn ${activeTab === item.id ? 'active' : ''}`}
-                    onClick={() => switchTab(item.id)}
-                  >
-                    <Icon size={16} aria-hidden="true" />
-                    {item.label}
-                  </button>
-                );
-              })}
-            </nav>
-          )}
 
           <div className="header-actions">
             <span
@@ -288,18 +268,21 @@ export default function App() {
           period={period}
           availableYears={timelineData.availableYears}
           availableMonthsByYear={timelineData.availableMonthsByYear}
-          minDate={timelineData.minDate}
-          maxDate={timelineData.maxDate}
-          visitCount={analytics.visits.length}
-          activityCount={analytics.activities.length}
-          onChange={(next) => {
+          thresholdKm={thresholdKm}
+          onChangePeriod={(next) => {
             setPeriod(next);
-            setMapFocus(null);
+            setSelectedTripId(null);
+            setAreaFilter(null);
+          }}
+          onChangeThresholdKm={(km) => {
+            setThresholdKm(km);
+            setSelectedTripId(null);
+            setAreaFilter(null);
           }}
         />
       )}
 
-      <main className="main-content">
+      <main className="main-content outing-main-content">
         {!timelineData || !analytics ? (
           <ImportView
             onSelectFiles={handleSelectFiles}
@@ -309,64 +292,105 @@ export default function App() {
             error={error}
           />
         ) : (
-          <>
-            {activeTab === 'overview' && (
-              <OverviewTab
-                analytics={analytics}
-                period={period}
-                onDrillDown={handleDrillDown}
-                onOpenTab={(t) => switchTab(t)}
-                onFocusMunicipalityOnMap={handleFocusMunicipalityOnMap}
-              />
-            )}
+          <div className="section-stack">
+            {/* Compact Outing Summary KPIs */}
+            <section className="kpi-grid" aria-label="おでかけサマリー">
+              <div className="kpi-card">
+                <span className="kpi-label">おでかけ回数</span>
+                <div className="kpi-value-row">
+                  <span className="kpi-value tabular">{periodTrips.length}</span>
+                  <span className="kpi-unit">回</span>
+                </div>
+                <span className="kpi-note" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Home size={12} aria-hidden="true" />
+                  {homeBase
+                    ? `${homeBase.areaLabel}から ${thresholdKm}km+`
+                    : `自宅から ${thresholdKm}km+`}
+                </span>
+              </div>
 
-            {activeTab === 'areas' && (
-              <AreasTab
-                analytics={analytics}
-                onFocusMunicipalityOnMap={handleFocusMunicipalityOnMap}
-              />
-            )}
+              <div className="kpi-card">
+                <span className="kpi-label">おでかけ日数</span>
+                <div className="kpi-value-row">
+                  <span className="kpi-value tabular">{totalOutingDays}</span>
+                  <span className="kpi-unit">日</span>
+                </div>
+                <span className="kpi-note tabular">
+                  宿泊あり {periodTrips.filter((t) => t.nights > 0).length}回 · 日帰り{' '}
+                  {periodTrips.filter((t) => t.nights === 0).length}回
+                </span>
+              </div>
 
-            {activeTab === 'map' && (
-              <ModernMapView
-                analytics={analytics}
-                focusTarget={mapFocus}
-                onClearFocus={() => setMapFocus(null)}
-              />
-            )}
+              <div className="kpi-card">
+                <span className="kpi-label">訪れた都道府県</span>
+                <div className="kpi-value-row">
+                  <span className="kpi-value tabular">{outingAreas.prefectures.length}</span>
+                  <span className="kpi-unit">/ 47</span>
+                </div>
+                <span className="kpi-note">
+                  {outingAreas.overseasCountries.length > 0
+                    ? `海外 ${outingAreas.overseasCountries.length}ヶ国・地域`
+                    : '国内のおでかけ実績'}
+                </span>
+              </div>
 
-            {activeTab === 'trips' && (
-              <TripsTab
-                analytics={analytics}
-                tripThresholdKm={tripThresholdKm}
-                onChangeThresholdKm={setTripThresholdKm}
-                onViewTripOnMap={handleViewTripOnMap}
-                onFocusActivityOnMap={handleFocusActivityOnMap}
+              <div className="kpi-card">
+                <span className="kpi-label">訪れた市区町村</span>
+                <div className="kpi-value-row">
+                  <span className="kpi-value tabular">{outingAreas.municipalities.length}</span>
+                  <span className="kpi-unit">エリア</span>
+                </div>
+                <span
+                  className="kpi-note"
+                  style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                >
+                  {farthestOuting
+                    ? `最遠 約${Math.round(farthestOuting.maxDistanceFromHomeKm).toLocaleString('ja-JP')}km（${farthestOuting.title}）`
+                    : '都道府県・市区町村で集計'}
+                </span>
+              </div>
+            </section>
+
+            {/* Primary Split Workspace: Interactive Animated Map + Outing Cards */}
+            <div ref={mapAnchorRef} id="outing-map-anchor" className="outing-workspace">
+              <OutingMapView
+                trips={filteredTrips}
+                outingAreas={outingAreas.municipalities}
+                homeBase={homeBase}
+                thresholdKm={thresholdKm}
+                selectedTrip={selectedTrip}
+                selectedAreaCode={areaFilter?.kind === 'muni' ? areaFilter.value : null}
+                onClearSelectedTrip={() => setSelectedTripId(null)}
+                onSelectAreaCode={(code) => {
+                  if (!selectedTrip && code) {
+                    setAreaFilter((curr) =>
+                      curr?.kind === 'muni' && curr.value === code
+                        ? null
+                        : { kind: 'muni', value: code }
+                    );
+                  }
+                }}
               />
-            )}
-          </>
+
+              <OutingList
+                trips={periodTrips}
+                filteredTrips={filteredTrips}
+                prefectures={outingAreas.prefectures}
+                overseasCountries={outingAreas.overseasCountries}
+                municipalities={outingAreas.municipalities}
+                thresholdKm={thresholdKm}
+                selectedTripId={selectedTrip?.id ?? null}
+                areaFilter={areaFilter}
+                onSelectTrip={handleSelectTrip}
+                onChangeAreaFilter={(next) => {
+                  setAreaFilter(next);
+                  setSelectedTripId(null);
+                }}
+              />
+            </div>
+          </div>
         )}
       </main>
-
-      {timelineData && (
-        <nav className="mobile-bottom-nav" aria-label="モバイルナビゲーション">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                id={`nav-mobile-${item.id}`}
-                type="button"
-                className={`bottom-nav-btn ${activeTab === item.id ? 'active' : ''}`}
-                onClick={() => switchTab(item.id)}
-              >
-                <Icon size={20} aria-hidden="true" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-      )}
     </div>
   );
 }

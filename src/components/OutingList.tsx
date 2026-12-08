@@ -1,0 +1,314 @@
+import {
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Compass,
+  Globe,
+  MapPin,
+  Play,
+} from 'lucide-react';
+import { useState } from 'react';
+import type { DetectedTrip } from '../types/timeline';
+import type { OutingAreaSummary, OutingPrefectureSummary } from '../utils/analytics';
+import {
+  formatDateJP,
+  formatDateRangeJP,
+  formatDurationMin,
+  formatTimeHM,
+  formatTripDurationBadge,
+} from '../utils/format';
+
+interface OutingListProps {
+  trips: DetectedTrip[];
+  filteredTrips: DetectedTrip[];
+  prefectures: OutingPrefectureSummary[];
+  overseasCountries: OutingPrefectureSummary[];
+  municipalities: OutingAreaSummary[];
+  thresholdKm: number;
+  selectedTripId: string | null;
+  areaFilter: { kind: 'pref'; value: string } | { kind: 'muni'; value: string } | null;
+  onSelectTrip: (trip: DetectedTrip) => void;
+  onChangeAreaFilter: (
+    next: { kind: 'pref'; value: string } | { kind: 'muni'; value: string } | null
+  ) => void;
+}
+
+export function OutingList({
+  trips,
+  filteredTrips,
+  prefectures,
+  overseasCountries,
+  municipalities,
+  thresholdKm,
+  selectedTripId,
+  areaFilter,
+  onSelectTrip,
+  onChangeAreaFilter,
+}: OutingListProps) {
+  const [areaMode, setAreaMode] = useState<'pref' | 'muni'>('pref');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  return (
+    <aside className="outing-list-panel" aria-label="おでかけ一覧">
+      {/* Area Grouping Filter (都道府県 / 市区町村) */}
+      <div className="outing-area-filter">
+        <div className="outing-panel-head">
+          <strong style={{ fontSize: '0.93rem' }}>
+            おでかけ先 ({filteredTrips.length}件)
+          </strong>
+          <div className="segmented" role="tablist" aria-label="エリア集計単位">
+            <button
+              id="area-filter-mode-pref"
+              type="button"
+              role="tab"
+              aria-selected={areaMode === 'pref'}
+              className={`segmented-btn ${areaMode === 'pref' ? 'active' : ''}`}
+              style={{ padding: '3px 9px', minHeight: 26, fontSize: '0.74rem' }}
+              onClick={() => setAreaMode('pref')}
+            >
+              都道府県 ({prefectures.length + overseasCountries.length})
+            </button>
+            <button
+              id="area-filter-mode-muni"
+              type="button"
+              role="tab"
+              aria-selected={areaMode === 'muni'}
+              className={`segmented-btn ${areaMode === 'muni' ? 'active' : ''}`}
+              style={{ padding: '3px 9px', minHeight: 26, fontSize: '0.74rem' }}
+              onClick={() => setAreaMode('muni')}
+            >
+              市区町村 ({municipalities.length})
+            </button>
+          </div>
+        </div>
+
+        <div className="pref-board outing-chip-scroll">
+          <button
+            type="button"
+            className={`pref-chip ${areaFilter === null ? 'active' : ''}`}
+            onClick={() => onChangeAreaFilter(null)}
+          >
+            すべて ({trips.length})
+          </button>
+
+          {areaMode === 'pref' ? (
+            <>
+              {prefectures.map((p) => {
+                const isActive = areaFilter?.kind === 'pref' && areaFilter.value === p.prefecture;
+                return (
+                  <button
+                    key={p.prefecture}
+                    type="button"
+                    className={`pref-chip visited ${isActive ? 'active' : ''}`}
+                    onClick={() =>
+                      onChangeAreaFilter(isActive ? null : { kind: 'pref', value: p.prefecture })
+                    }
+                  >
+                    {p.prefecture}
+                    <span className="chip-count tabular">{p.outingCount}</span>
+                  </button>
+                );
+              })}
+              {overseasCountries.map((c) => {
+                const isActive = areaFilter?.kind === 'pref' && areaFilter.value === c.country;
+                return (
+                  <button
+                    key={c.country}
+                    type="button"
+                    className={`pref-chip visited ${isActive ? 'active' : ''}`}
+                    style={
+                      isActive
+                        ? undefined
+                        : { background: '#e0f2fe', borderColor: '#bae6fd', color: '#0369a1' }
+                    }
+                    onClick={() =>
+                      onChangeAreaFilter(isActive ? null : { kind: 'pref', value: c.country })
+                    }
+                  >
+                    <Globe size={11} style={{ marginRight: 3, verticalAlign: '-1px' }} aria-hidden="true" />
+                    {c.country}
+                    <span className="chip-count tabular">{c.outingCount}</span>
+                  </button>
+                );
+              })}
+            </>
+          ) : (
+            municipalities.map((m) => {
+              const isActive = areaFilter?.kind === 'muni' && areaFilter.value === m.code;
+              return (
+                <button
+                  key={m.code}
+                  type="button"
+                  className={`pref-chip visited ${isActive ? 'active' : ''}`}
+                  onClick={() =>
+                    onChangeAreaFilter(isActive ? null : { kind: 'muni', value: m.code })
+                  }
+                >
+                  {m.fullLabel}
+                  <span className="chip-count tabular">{m.outingCount}</span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* Outing Cards List */}
+      <div className="outing-cards-scroll">
+        {filteredTrips.length === 0 ? (
+          <div className="empty-state" style={{ padding: '32px 16px' }}>
+            この条件に該当するおでかけ記録が見つかりませんでした。
+            <br />
+            判定距離（現在 {thresholdKm}km+）を下げるか、期間を変更してみてください。
+          </div>
+        ) : (
+          <div className="outing-cards-stack">
+            {filteredTrips.map((trip) => {
+              const isSelected = selectedTripId === trip.id;
+              const isExpanded = expandedId === trip.id;
+              return (
+                <article
+                  key={trip.id}
+                  id={`outing-card-${trip.id}`}
+                  className={`outing-card ${isSelected ? 'selected' : ''}`}
+                >
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    className="outing-card-trigger"
+                    aria-pressed={isSelected}
+                    onClick={() => onSelectTrip(trip)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectTrip(trip);
+                      }
+                    }}
+                  >
+                    <div className="outing-card-head">
+                      <div className="trip-date-row">
+                        <span className="trip-date tabular">
+                          {formatDateRangeJP(trip.startDate, trip.endDate)}
+                        </span>
+                        <span className="trip-badge">
+                          {formatTripDurationBadge(trip.days, trip.nights)}
+                        </span>
+                        {trip.isInternational && (
+                          <span className="trip-badge intl">海外</span>
+                        )}
+                      </div>
+
+                      <span className={`outing-play-pill ${isSelected ? 'playing' : ''}`}>
+                        <Play size={11} aria-hidden="true" />
+                        {isSelected ? '軌跡を表示中' : '軌跡を見る'}
+                      </span>
+                    </div>
+
+                    <h3 className="outing-card-title">{trip.title}</h3>
+
+                    <div className="outing-card-metrics tabular">
+                      <span>
+                        <Compass size={13} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                        自宅から {Math.round(trip.maxDistanceFromHomeKm).toLocaleString('ja-JP')}km
+                      </span>
+                      <span>
+                        <Clock size={13} style={{ color: 'var(--warm-accent)' }} aria-hidden="true" />
+                        滞在 {formatDurationMin(trip.totalStayDurationMin)}
+                      </span>
+                      <span>
+                        <MapPin size={13} style={{ color: 'var(--ink-muted)' }} aria-hidden="true" />
+                        {trip.municipalities.length}市区町村
+                      </span>
+                    </div>
+
+                    {/* Grouped 都道府県・市区町村 pills with stay duration */}
+                    <div className="outing-muni-pills">
+                      {trip.municipalities.slice(0, 4).map((m) => (
+                        <span key={m.code} className="outing-muni-pill tabular">
+                          {m.fullLabel}
+                          <small>{formatDurationMin(m.durationMin)}</small>
+                        </span>
+                      ))}
+                      {trip.municipalities.length > 4 && (
+                        <span className="outing-muni-pill muted">
+                          +{trip.municipalities.length - 4}エリア
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Secondary expandable itinerary drawer */}
+                  <div className="outing-card-footer-bar">
+                    <button
+                      type="button"
+                      className="outing-expand-btn"
+                      aria-expanded={isExpanded}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setExpandedId(isExpanded ? null : trip.id);
+                      }}
+                    >
+                      <span>滞在エリア・行程の詳細</span>
+                      {isExpanded ? (
+                        <ChevronUp size={14} aria-hidden="true" />
+                      ) : (
+                        <ChevronDown size={14} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="trip-itinerary outing-itinerary">
+                      {trip.municipalities.length > 0 && (
+                        <div className="outing-muni-breakdown">
+                          <div className="day-block-title">訪れた市区町村（滞在時間）</div>
+                          {trip.municipalities.map((m) => (
+                            <div key={m.code} className="outing-muni-row tabular">
+                              <span>{m.fullLabel}</span>
+                              <span>
+                                <strong>{formatDurationMin(m.durationMin)}</strong>
+                                <span style={{ color: 'var(--ink-muted)', marginLeft: 6 }}>
+                                  （{m.visitCount}回）
+                                </span>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {trip.schedule.map((day, idx) => (
+                        <div key={day.date}>
+                          <div className="day-block-title tabular">
+                            Day {idx + 1} — {formatDateJP(day.date)}
+                          </div>
+                          <div className="day-timeline">
+                            {day.items
+                              .filter((item) => item.type === 'visit')
+                              .map((item, i) => (
+                                <div key={`${day.date}-${i}`} className="day-item visit">
+                                  <span className="day-item-time mono">
+                                    {formatTimeHM(item.startMs)}–{formatTimeHM(item.endMs)}
+                                  </span>
+                                  <strong style={{ fontWeight: 600 }}>{item.title}</strong>
+                                  <span
+                                    style={{ color: 'var(--ink-muted)', marginLeft: 8 }}
+                                    className="tabular"
+                                  >
+                                    {formatDurationMin(item.durationMin)}
+                                  </span>
+                                </div>
+                              ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

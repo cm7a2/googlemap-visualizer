@@ -1,32 +1,31 @@
-import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
-import type { PeriodFilter, PeriodMode } from '../types/timeline';
-import { formatPeriodLabel } from '../utils/format';
+import { ChevronLeft, ChevronRight, Compass } from 'lucide-react';
+import {
+  OUTING_THRESHOLDS_KM,
+  type OutingThresholdKm,
+  type PeriodFilter,
+  type PeriodMode,
+} from '../types/timeline';
 
 interface PeriodFilterBarProps {
   period: PeriodFilter;
   availableYears: number[];
   availableMonthsByYear: Record<number, number[]>;
-  minDate: string | null;
-  maxDate: string | null;
-  visitCount: number;
-  activityCount: number;
-  onChange: (next: PeriodFilter) => void;
+  thresholdKm: OutingThresholdKm;
+  onChangePeriod: (next: PeriodFilter) => void;
+  onChangeThresholdKm: (km: OutingThresholdKm) => void;
 }
 
 export function PeriodFilterBar({
   period,
   availableYears,
   availableMonthsByYear,
-  minDate,
-  maxDate,
-  visitCount,
-  activityCount,
-  onChange,
+  thresholdKm,
+  onChangePeriod,
+  onChangeThresholdKm,
 }: PeriodFilterBarProps) {
   const yearsDesc = availableYears;
   const yearsAsc = [...availableYears].sort((a, b) => a - b);
 
-  // Build ordered list of (year, month) pairs for month stepping
   const allMonthPairs: Array<{ year: number; month: number }> = [];
   for (const y of yearsAsc) {
     const months = availableMonthsByYear[y] ?? [];
@@ -38,32 +37,31 @@ export function PeriodFilterBar({
   const setMode = (mode: PeriodMode) => {
     if (mode === period.mode) return;
     if (mode === 'all') {
-      onChange({ ...period, mode: 'all' });
+      onChangePeriod({ ...period, mode: 'all' });
       return;
     }
     const targetYear = yearsDesc.includes(period.year) ? period.year : (yearsDesc[0] ?? period.year);
     if (mode === 'year') {
-      onChange({ mode: 'year', year: targetYear, month: period.month });
+      onChangePeriod({ mode: 'year', year: targetYear, month: period.month });
       return;
     }
     const availMonths = availableMonthsByYear[targetYear] ?? [1];
     const targetMonth = availMonths.includes(period.month)
       ? period.month
       : availMonths[availMonths.length - 1];
-    onChange({ mode: 'month', year: targetYear, month: targetMonth });
+    onChangePeriod({ mode: 'month', year: targetYear, month: targetMonth });
   };
 
   const handleYearChange = (year: number) => {
     if (period.mode === 'month') {
       const months = availableMonthsByYear[year] ?? [1];
       const month = months.includes(period.month) ? period.month : months[months.length - 1];
-      onChange({ mode: 'month', year, month });
+      onChangePeriod({ mode: 'month', year, month });
     } else {
-      onChange({ ...period, year });
+      onChangePeriod({ ...period, year });
     }
   };
 
-  // Prev / Next stepping
   let canPrev = false;
   let canNext = false;
   let onPrev = () => {};
@@ -83,27 +81,28 @@ export function PeriodFilterBar({
     canNext = idx >= 0 && idx < allMonthPairs.length - 1;
     onPrev = () =>
       canPrev &&
-      onChange({
+      onChangePeriod({
         mode: 'month',
         year: allMonthPairs[idx - 1].year,
         month: allMonthPairs[idx - 1].month,
       });
     onNext = () =>
       canNext &&
-      onChange({
+      onChangePeriod({
         mode: 'month',
         year: allMonthPairs[idx + 1].year,
         month: allMonthPairs[idx + 1].month,
       });
   }
 
-  const currentYearMonths = availableMonthsByYear[period.year] ?? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  const currentYearMonths =
+    availableMonthsByYear[period.year] ?? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
   return (
-    <div className="period-bar" role="region" aria-label="表示期間フィルタ">
+    <div className="period-bar" role="region" aria-label="表示期間とおでかけ距離フィルタ">
       <div className="period-bar-inner">
         <div className="period-controls">
-          <div className="segmented" role="tablist" aria-label="集計単位">
+          <div className="segmented" role="tablist" aria-label="集計期間">
             <button
               id="filter-mode-all"
               type="button"
@@ -169,7 +168,7 @@ export function PeriodFilterBar({
                   aria-label="月を選択"
                   className="period-select tabular"
                   value={period.month}
-                  onChange={(e) => onChange({ ...period, month: Number(e.target.value) })}
+                  onChange={(e) => onChangePeriod({ ...period, month: Number(e.target.value) })}
                 >
                   {currentYearMonths.map((m) => (
                     <option key={m} value={m}>
@@ -193,13 +192,27 @@ export function PeriodFilterBar({
           )}
         </div>
 
-        <div className="period-summary tabular">
-          <Calendar size={14} aria-hidden="true" />
-          <span>{formatPeriodLabel(period, minDate, maxDate)}</span>
-          <span aria-hidden="true">·</span>
-          <span>
-            滞在 {visitCount.toLocaleString('ja-JP')}件 / 移動 {activityCount.toLocaleString('ja-JP')}件
+        {/* Outing distance threshold switcher: 10km / 30km / 50km / 100km+ */}
+        <div className="threshold-control">
+          <span className="threshold-label">
+            <Compass size={14} aria-hidden="true" />
+            自宅から:
           </span>
+          <div className="segmented" role="radiogroup" aria-label="おでかけ判定距離">
+            {OUTING_THRESHOLDS_KM.map((km) => (
+              <button
+                key={km}
+                id={`threshold-${km}km`}
+                type="button"
+                role="radio"
+                aria-checked={thresholdKm === km}
+                className={`segmented-btn tabular ${thresholdKm === km ? 'active' : ''}`}
+                onClick={() => onChangeThresholdKm(km)}
+              >
+                {km}km+
+              </button>
+            ))}
+          </div>
         </div>
       </div>
     </div>

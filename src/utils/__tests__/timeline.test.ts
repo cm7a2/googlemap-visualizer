@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { TRANSPORT_META } from '../../types/timeline';
+import { OUTING_THRESHOLDS_KM, TRANSPORT_META } from '../../types/timeline';
 import {
   aggregateMunicipalities,
+  aggregateOutingAreas,
   computeTimelineAnalytics,
   detectAllTrips,
   detectHomeBase,
 } from '../analytics';
 import { parseLatLng } from '../geo';
 import { lookupMunicipality } from '../municipalityLookup';
+import {
+  buildDistanceCircleGeoJson,
+  buildOutingRouteTrack,
+  sampleTrackAtProgress,
+} from '../routeAnimation';
 import { buildSampleTimelineJson } from '../sampleData';
 import { parseTimelineFiles } from '../timelineParser';
 
@@ -225,5 +231,64 @@ describe('transport labels', () => {
     expect(TRANSPORT_META.car.label).toBe('車');
     expect(TRANSPORT_META.ferry.label).toBe('フェリー');
     expect(TRANSPORT_META.ferry.shortLabel).toBe('フェリー');
+  });
+});
+
+describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => {
+  it('supports 10/30/50/100km thresholds, excludes work commutes, and groups destinations by municipality', () => {
+    expect([...OUTING_THRESHOLDS_KM]).toEqual([10, 30, 50, 100]);
+
+    const sample = buildSampleTimelineJson();
+    const parsed = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
+    const home = detectHomeBase(parsed);
+
+    const t10 = detectAllTrips(parsed, home, 10, {});
+    const t30 = detectAllTrips(parsed, home, 30, {});
+    const t50 = detectAllTrips(parsed, home, 50, {});
+    const t100 = detectAllTrips(parsed, home, 100, {});
+
+    // Decreasing threshold reveals progressively more local outings (10km+ >= 30km+ >= 50km+ >= 100km+)
+    expect(t10.length).toBeGreaterThan(t30.length);
+    expect(t30.length).toBeGreaterThan(t50.length);
+    expect(t50.length).toBeGreaterThanOrEqual(t100.length);
+
+    // Every outing carries grouped 都道府県・市区町村 summaries and excludes work visits
+    for (const trip of t10) {
+      expect(trip.municipalities.length).toBeGreaterThanOrEqual(1);
+      expect(trip.visits.every((v) => v.semanticType !== 'work')).toBe(true);
+    }
+
+    const areas = aggregateOutingAreas(t50);
+    expect(areas.prefectures.length).toBeGreaterThan(0);
+    expect(areas.municipalities.some((m) => m.fullLabel === '沖縄県 恩納村')).toBe(true);
+  });
+
+  it('builds continuous animated route tracks and geodesic home rings', () => {
+    const sample = buildSampleTimelineJson();
+    const parsed = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
+    const home = detectHomeBase(parsed);
+    const trips = detectAllTrips(parsed, home, 50, {});
+
+    const okinawa = trips.find((t) => t.prefectures.includes('沖縄県'));
+    expect(okinawa).toBeDefined();
+
+    const track = buildOutingRouteTrack(okinawa!, home);
+    expect(track.legs.length).toBeGreaterThan(0);
+    expect(track.totalLengthKm).toBeGreaterThan(1000);
+    expect(track.legs.some((l) => l.isFlight)).toBe(true);
+
+    const startSample = sampleTrackAtProgress(track, 0);
+    const midSample = sampleTrackAtProgress(track, 0.5);
+    const endSample = sampleTrackAtProgress(track, 1);
+
+    expect(startSample.traveledKm).toBeCloseTo(0);
+    expect(midSample.completedRoutes.features.length).toBeGreaterThan(0);
+    expect(midSample.traveledKm).toBeGreaterThan(0);
+    expect(endSample.traveledKm).toBeCloseTo(track.totalLengthKm);
+    expect(endSample.reachedStopCodes.size).toBe(track.stops.length);
+
+    const ring = buildDistanceCircleGeoJson(home!, 30);
+    expect(ring.features).toHaveLength(1);
+    expect(ring.features[0].geometry.type).toBe('Polygon');
   });
 });

@@ -187,6 +187,21 @@ export interface TripDaySchedule {
   items: TripDayItem[];
 }
 
+export const OUTING_THRESHOLDS_KM = [10, 30, 50, 100] as const;
+export type OutingThresholdKm = (typeof OUTING_THRESHOLDS_KM)[number];
+
+export interface TripMunicipalitySummary {
+  code: string;
+  prefecture: string;
+  municipality: string;
+  fullLabel: string;
+  country: string;
+  isDomestic: boolean;
+  durationMin: number;
+  visitCount: number;
+  center: LatLng;
+}
+
 export interface DetectedTrip {
   id: string;
   title: string;
@@ -198,9 +213,11 @@ export interface DetectedTrip {
   nights: number;
   prefectures: string[];
   countries: string[];
+  municipalities: TripMunicipalitySummary[];
   isInternational: boolean;
   maxDistanceFromHomeKm: number;
   totalMoveDistanceKm: number;
+  totalStayDurationMin: number;
   modesUsed: TransportMode[];
   visitCount: number;
   uniqueSpotCount: number;
@@ -208,6 +225,7 @@ export interface DetectedTrip {
   bounds: [LatLng, LatLng];
   visits: VisitRecord[];
   activities: ActivityRecord[];
+  paths: PathSegment[];
   schedule: TripDaySchedule[];
   fromMemoryHint: boolean;
 }
