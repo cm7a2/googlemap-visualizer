@@ -43,13 +43,12 @@ export interface SupportedVideoFormat {
   isMp4: boolean;
 }
 
-export function pickSupportedVideoFormat(): SupportedVideoFormat | null {
+function getCandidateVideoFormats(): SupportedVideoFormat[] {
   if (typeof window === 'undefined' || typeof MediaRecorder === 'undefined') {
-    return null;
+    return [];
   }
 
-  // Prefer plain video/mp4 first (highest compatibility on iOS Safari & modern Chrome/Edge)
-  const candidates: Array<{ mimeType: string; extension: 'mp4' | 'webm'; isMp4: boolean }> = [
+  const all: SupportedVideoFormat[] = [
     { mimeType: 'video/mp4', extension: 'mp4', isMp4: true },
     { mimeType: 'video/mp4;codecs=avc1.42E01E', extension: 'mp4', isMp4: true },
     { mimeType: 'video/mp4;codecs=avc1', extension: 'mp4', isMp4: true },
@@ -58,16 +57,24 @@ export function pickSupportedVideoFormat(): SupportedVideoFormat | null {
     { mimeType: 'video/webm', extension: 'webm', isMp4: false },
   ];
 
-  for (const c of candidates) {
+  const supported: SupportedVideoFormat[] = [];
+  for (const c of all) {
     try {
-      if (MediaRecorder.isTypeSupported(c.mimeType)) {
-        return c;
+      if (typeof MediaRecorder.isTypeSupported !== 'function' || MediaRecorder.isTypeSupported(c.mimeType)) {
+        supported.push(c);
       }
     } catch {
       // Ignore browser quirks
     }
   }
-  return { mimeType: '', extension: 'mp4', isMp4: true };
+  // Always keep browser-default fallback at the end
+  supported.push({ mimeType: '', extension: 'mp4', isMp4: true });
+  return supported;
+}
+
+export function pickSupportedVideoFormat(): SupportedVideoFormat | null {
+  const list = getCandidateVideoFormats();
+  return list.length > 0 ? list[0] : null;
 }
 
 export interface ExportVideoOptions {
@@ -132,10 +139,37 @@ export function isLikelyMobileDevice(): boolean {
   return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 }
 
+function createAndStartRecorder(
+  stream: MediaStream,
+  candidates: SupportedVideoFormat[]
+): { recorder: MediaRecorder; selectedFormat: SupportedVideoFormat } {
+  let lastErr: unknown = null;
+
+  for (const cand of candidates) {
+    const optionVariants: MediaRecorderOptions[] = cand.mimeType
+      ? [{ mimeType: cand.mimeType, videoBitsPerSecond: 4_500_000 }, { mimeType: cand.mimeType }]
+      : [{}];
+
+    for (const opts of optionVariants) {
+      try {
+        const rec = Object.keys(opts).length > 0 ? new MediaRecorder(stream, opts) : new MediaRecorder(stream);
+        rec.start(500);
+        return { recorder: rec, selectedFormat: cand };
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+  }
+
+  throw new Error(
+    `動画レコーダーの起動に失敗しました（${lastErr instanceof Error ? lastErr.message : '未対応フォーマット'}）`
+  );
+}
+
 /**
  * Records the glowing cinema trajectory + live top-left HUD composited over the MapLibre GL
  * WebGL basemap into an Instagram-ready MP4 (or WebM) video Blob/File.
- * Returns the Blob URL and File so smartphones can save via fresh-gesture Share Sheet or direct download.
+ * Attaches the offscreen canvas to the DOM during recording for iOS Safari WebKit compatibility.
  */
 export async function exportTrajectoryVideo({
   map,
@@ -147,8 +181,8 @@ export async function exportTrajectoryVideo({
   onProgress,
   signal,
 }: ExportVideoOptions): Promise<ExportVideoResult> {
-  const format = pickSupportedVideoFormat();
-  if (!format) {
+  const candidates = getCandidateVideoFormats();
+  if (candidates.length === 0) {
     throw new Error('お使いのブラウザは動画書き出し（MediaRecorder）に対応していません。');
   }
 
@@ -157,15 +191,34 @@ export async function exportTrajectoryVideo({
   const outH = preset.height;
   const targetRatio = outW / outH;
 
+  // Attach recording canvas invisibly to DOM — required by iOS Safari WebKit for captureStream() to emit frames!
   const outCanvas = document.createElement('canvas');
   outCanvas.width = outW;
   outCanvas.height = outH;
+  outCanvas.style.position = 'fixed';
+  outCanvas.style.top = '0';
+  outCanvas.style.left = '0';
+  outCanvas.style.width = '2px';
+  outCanvas.style.height = '2px';
+  outCanvas.style.opacity = '0.001';
+  outCanvas.style.pointerEvents = 'none';
+  outCanvas.style.zIndex = '-1';
+  document.body.appendChild(outCanvas);
+
+  const cleanupCanvas = () => {
+    if (outCanvas.parentNode) {
+      outCanvas.parentNode.removeChild(outCanvas);
+    }
+  };
+
   if (typeof outCanvas.captureStream !== 'function') {
+    cleanupCanvas();
     throw new Error('このブラウザ環境は動画キャプチャ（captureStream）に未対応です。');
   }
 
   const ctx = outCanvas.getContext('2d');
   if (!ctx) {
+    cleanupCanvas();
     throw new Error('動画描画キャンバスの初期化に失敗しました。');
   }
 
@@ -175,159 +228,164 @@ export async function exportTrajectoryVideo({
   const prevBearing = map.getBearing();
   const prevPitch = map.getPitch();
 
-  const mapCanvas = map.getCanvas();
-  const cssW = mapCanvas.clientWidth || mapCanvas.width;
-  const cssH = mapCanvas.clientHeight || mapCanvas.height;
-  const devScaleX = mapCanvas.width / Math.max(1, cssW);
-  const devScaleY = mapCanvas.height / Math.max(1, cssH);
+  let stream: MediaStream | null = null;
+  let recorder: MediaRecorder | null = null;
 
-  let cropW: number;
-  let cropH: number;
-  if (cssW / Math.max(1, cssH) > targetRatio) {
-    cropH = cssH;
-    cropW = cssH * targetRatio;
-  } else {
-    cropW = cssW;
-    cropH = cssW / targetRatio;
-  }
-  const cropLeft = (cssW - cropW) / 2;
-  const cropTop = (cssH - cropH) / 2;
-
-  const hudSafeTop = Math.round(cropH * (aspect === 'reels' ? 0.24 : 0.28));
-  const safeBottom = Math.round(cropH * 0.1);
-  const safeSide = Math.round(cropW * 0.11);
-
-  const [[minLng, minLat], [maxLng, maxLat]] = track.bounds;
-  const maxHalfW = Math.max(0, cssW / 2 - 48);
-  const maxHalfH = Math.max(0, cssH / 2 - 48);
-  map.fitBounds(
-    [
-      [minLng, minLat],
-      [maxLng, maxLat],
-    ],
-    {
-      padding: {
-        top: Math.min(maxHalfH, cropTop + hudSafeTop),
-        bottom: Math.min(maxHalfH, cropTop + safeBottom),
-        left: Math.min(maxHalfW, cropLeft + safeSide),
-        right: Math.min(maxHalfW, cropLeft + safeSide),
-      },
-      maxZoom: 11.2,
-      duration: 0,
-    }
-  );
-
-  await waitForMapFrame(map, 550);
-
-  if (signal?.aborted) {
-    map.jumpTo({ center: prevCenter, zoom: prevZoom, bearing: prevBearing, pitch: prevPitch });
-    throw new DOMException('キャンセルされました', 'AbortError');
-  }
-
-  const srcX = cropLeft * devScaleX;
-  const srcY = cropTop * devScaleY;
-  const srcW = cropW * devScaleX;
-  const srcH = cropH * devScaleY;
-
-  const projectToVideo = (lngLat: [number, number]) => {
-    const p = map.project(lngLat);
-    return {
-      x: ((p.x - cropLeft) / Math.max(1, cropW)) * outW,
-      y: ((p.y - cropTop) / Math.max(1, cropH)) * outH,
-    };
-  };
-
-  const animMs =
-    durationMs ??
-    (track.isPeriodTrack
-      ? Math.min(11500, Math.max(7000, 4800 + track.outingCount * 600))
-      : 6500);
-  const holdEndMs = 900;
-  const totalMs = animMs + holdEndMs;
-
-  const stream = outCanvas.captureStream(30);
-  const chunks: BlobPart[] = [];
-
-  let recorder: MediaRecorder;
   try {
-    const recorderOptions: MediaRecorderOptions = {
-      videoBitsPerSecond: 5_000_000,
-    };
-    if (format.mimeType) {
-      recorderOptions.mimeType = format.mimeType;
+    const mapCanvas = map.getCanvas();
+    const cssW = mapCanvas.clientWidth || mapCanvas.width;
+    const cssH = mapCanvas.clientHeight || mapCanvas.height;
+    const devScaleX = mapCanvas.width / Math.max(1, cssW);
+    const devScaleY = mapCanvas.height / Math.max(1, cssH);
+
+    let cropW: number;
+    let cropH: number;
+    if (cssW / Math.max(1, cssH) > targetRatio) {
+      cropH = cssH;
+      cropW = cssH * targetRatio;
+    } else {
+      cropW = cssW;
+      cropH = cssW / targetRatio;
     }
-    recorder = new MediaRecorder(stream, recorderOptions);
-  } catch {
-    // Graceful fallback if specific codec/bitrate options are rejected by mobile Safari/WebView
-    recorder = new MediaRecorder(stream);
-  }
+    const cropLeft = (cssW - cropW) / 2;
+    const cropTop = (cssH - cropH) / 2;
 
-  const actualMime = recorder.mimeType || format.mimeType || 'video/mp4';
-  const isMp4 = actualMime.toLowerCase().includes('mp4');
-  const extension: 'mp4' | 'webm' = isMp4 ? 'mp4' : 'webm';
+    const hudSafeTop = Math.round(cropH * (aspect === 'reels' ? 0.24 : 0.28));
+    const safeBottom = Math.round(cropH * 0.1);
+    const safeSide = Math.round(cropW * 0.11);
 
-  recorder.ondataavailable = (ev) => {
-    if (ev.data && ev.data.size > 0) {
-      chunks.push(ev.data);
+    const [[minLng, minLat], [maxLng, maxLat]] = track.bounds;
+    const maxHalfW = Math.max(0, cssW / 2 - 48);
+    const maxHalfH = Math.max(0, cssH / 2 - 48);
+    map.fitBounds(
+      [
+        [minLng, minLat],
+        [maxLng, maxLat],
+      ],
+      {
+        padding: {
+          top: Math.min(maxHalfH, cropTop + hudSafeTop),
+          bottom: Math.min(maxHalfH, cropTop + safeBottom),
+          left: Math.min(maxHalfW, cropLeft + safeSide),
+          right: Math.min(maxHalfW, cropLeft + safeSide),
+        },
+        maxZoom: 11.2,
+        duration: 0,
+      }
+    );
+
+    await waitForMapFrame(map, 550);
+
+    if (signal?.aborted) {
+      throw new DOMException('キャンセルされました', 'AbortError');
     }
-  };
 
-  const stopPromise = new Promise<Blob>((resolve, reject) => {
-    recorder.onstop = () => {
-      resolve(new Blob(chunks, { type: actualMime }));
+    // Clamp source crop rect strictly inside integer canvas bounds (prevents Safari IndexSizeError!)
+    const srcX = Math.max(0, Math.min(mapCanvas.width - 1, Math.floor(cropLeft * devScaleX)));
+    const srcY = Math.max(0, Math.min(mapCanvas.height - 1, Math.floor(cropTop * devScaleY)));
+    const srcW = Math.max(1, Math.min(mapCanvas.width - srcX, Math.floor(cropW * devScaleX)));
+    const srcH = Math.max(1, Math.min(mapCanvas.height - srcY, Math.floor(cropH * devScaleY)));
+
+    const projectToVideo = (lngLat: [number, number]) => {
+      const p = map.project(lngLat);
+      return {
+        x: ((p.x - cropLeft) / Math.max(1, cropW)) * outW,
+        y: ((p.y - cropTop) / Math.max(1, cropH)) * outH,
+      };
     };
-    recorder.onerror = () => {
-      reject(new Error('動画の録画中にエラーが発生しました。'));
-    };
-  });
 
-  const drawCompositeFrame = (progress: number, clockMs: number) => {
-    ctx.fillStyle = isDark ? '#0b1220' : '#eaeff3';
-    ctx.fillRect(0, 0, outW, outH);
-    try {
-      ctx.drawImage(mapCanvas, srcX, srcY, srcW, srcH, 0, 0, outW, outH);
-    } catch {
-      // Fallback if WebGL buffer was briefly unavailable
-    }
+    const animMs =
+      durationMs ??
+      (track.isPeriodTrack
+        ? Math.min(11500, Math.max(7000, 4800 + track.outingCount * 600))
+        : 6500);
+    const holdEndMs = 900;
+    const totalMs = animMs + holdEndMs;
 
-    if (isDark) {
-      const vig = ctx.createRadialGradient(
-        outW / 2,
-        outH / 2,
-        Math.min(outW, outH) * 0.35,
-        outW / 2,
-        outH / 2,
-        Math.max(outW, outH) * 0.72
-      );
-      vig.addColorStop(0, 'rgba(0,0,0,0)');
-      vig.addColorStop(1, 'rgba(4,8,16,0.34)');
-      ctx.fillStyle = vig;
+    const drawCompositeFrame = (progress: number, clockMs: number) => {
+      ctx.fillStyle = isDark ? '#0b1220' : '#eaeff3';
       ctx.fillRect(0, 0, outW, outH);
-    }
+      try {
+        ctx.drawImage(mapCanvas, srcX, srcY, srcW, srcH, 0, 0, outW, outH);
+      } catch {
+        // Fallback if WebGL buffer was briefly unavailable
+      }
 
-    const frame = sampleCinemaFrame(track, progress);
-    const scaleFactor = Math.min(outW, outH) / 640;
-    drawGlowingTrajectory({
-      ctx,
-      width: outW,
-      height: outH,
-      track,
-      frame,
-      homeBase,
-      project: projectToVideo,
-      isDark,
-      clockMs,
-      scaleFactor,
-    });
+      if (isDark) {
+        const vig = ctx.createRadialGradient(
+          outW / 2,
+          outH / 2,
+          Math.min(outW, outH) * 0.35,
+          outW / 2,
+          outH / 2,
+          Math.max(outW, outH) * 0.72
+        );
+        vig.addColorStop(0, 'rgba(0,0,0,0)');
+        vig.addColorStop(1, 'rgba(4,8,16,0.34)');
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, outW, outH);
+      }
 
-    drawVideoHudOverlay(ctx, outW, outH, track, frame);
-  };
+      const frame = sampleCinemaFrame(track, progress);
+      const scaleFactor = Math.min(outW, outH) / 640;
+      drawGlowingTrajectory({
+        ctx,
+        width: outW,
+        height: outH,
+        track,
+        frame,
+        homeBase,
+        project: projectToVideo,
+        isDark,
+        clockMs,
+        scaleFactor,
+      });
 
-  try {
-    // Paint frame 0 before starting MediaRecorder so first frame is never blank
+      drawVideoHudOverlay(ctx, outW, outH, track, frame);
+    };
+
+    // Paint initial frame before attaching captureStream so first frame is never blank
     drawCompositeFrame(0, 0);
-    // Start WITHOUT a short timeslice — much more reliable for MP4 container muxing on iOS Safari!
-    recorder.start();
+
+    stream = outCanvas.captureStream(30);
+    const started = createAndStartRecorder(stream, candidates);
+    recorder = started.recorder;
+    const selectedFormat = started.selectedFormat;
+
+    const chunks: BlobPart[] = [];
+    let observedChunkMime = '';
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        if (!observedChunkMime && ev.data.type) {
+          observedChunkMime = ev.data.type;
+        }
+        chunks.push(ev.data);
+      }
+    };
+
+    const stopPromise = new Promise<Blob>((resolve, reject) => {
+      let settled = false;
+      const finishOk = () => {
+        if (settled) return;
+        settled = true;
+        const resolvedMime =
+          observedChunkMime || recorder?.mimeType || selectedFormat.mimeType || 'video/mp4';
+        resolve(new Blob(chunks, { type: resolvedMime }));
+      };
+      const finishErr = (msg: string) => {
+        if (settled) return;
+        settled = true;
+        reject(new Error(msg));
+      };
+
+      recorder!.onstop = finishOk;
+      recorder!.onerror = (ev) => {
+        const detail =
+          (ev as { error?: { message?: string } }).error?.message || 'エンコードエラー';
+        finishErr(`動画の録画中にエラーが発生しました（${detail}）。`);
+      };
+    });
 
     const startWallMs = performance.now();
 
@@ -352,18 +410,39 @@ export async function exportTrajectoryVideo({
     });
 
     if (recorder.state !== 'inactive') {
+      try {
+        recorder.requestData();
+      } catch {
+        // Not all browsers require/support requestData before stop
+      }
       recorder.stop();
     }
-    const blob = await stopPromise;
+
+    const blob = await Promise.race([
+      stopPromise,
+      new Promise<Blob>((_, reject) =>
+        window.setTimeout(
+          () => reject(new Error('動画の最終書き出しがタイムアウトしました。')),
+          6000
+        )
+      ),
+    ]);
+
     if (blob.size === 0) {
-      throw new Error('動画データを生成できませんでした（0バイト）。SafariまたはChromeの最新版でお試しください。');
+      throw new Error(
+        '動画データを生成できませんでした（0バイト）。最新版の Safari または Chrome でお試しください。'
+      );
     }
+
+    const resolvedMime = blob.type || recorder.mimeType || selectedFormat.mimeType || 'video/mp4';
+    const isMp4 = resolvedMime.toLowerCase().includes('mp4');
+    const extension: 'mp4' | 'webm' = isMp4 ? 'mp4' : 'webm';
 
     onProgress?.(100);
 
     const filename = `odekake_${sanitizeFilename(track.title)}_${preset.shortLabel.replace(':', 'x')}.${extension}`;
     const blobUrl = URL.createObjectURL(blob);
-    const file = new File([blob], filename, { type: actualMime });
+    const file = new File([blob], filename, { type: resolvedMime });
 
     let canNativeShare = false;
     try {
@@ -374,7 +453,6 @@ export async function exportTrajectoryVideo({
       canNativeShare = false;
     }
 
-    // On desktop browsers, auto-trigger download right away; on smartphones, the Ready Sheet provides fresh-tap Save/Share buttons!
     if (!isLikelyMobileDevice()) {
       triggerBlobDownload(blobUrl, filename);
     }
@@ -390,16 +468,19 @@ export async function exportTrajectoryVideo({
       canNativeShare,
     };
   } finally {
-    if (recorder.state !== 'inactive') {
+    if (recorder && recorder.state !== 'inactive') {
       try {
         recorder.stop();
       } catch {
         // ignore
       }
     }
-    for (const t of stream.getTracks()) {
-      t.stop();
+    if (stream) {
+      for (const t of stream.getTracks()) {
+        t.stop();
+      }
     }
+    cleanupCanvas();
     map.jumpTo({ center: prevCenter, zoom: prevZoom, bearing: prevBearing, pitch: prevPitch });
   }
 }
