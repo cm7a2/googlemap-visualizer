@@ -232,6 +232,26 @@ function lookupOverseasFallback(lat: number, lng: number): MunicipalityLookupRes
 }
 
 /**
+ * Returns true if (lat, lng) lies strictly inside one of the 1,751 Japanese land municipality polygons
+ * (without applying the 18km coastal fallback). Used to label offshore ferry positions as "海上".
+ */
+export function isInsideJapaneseLandPolygon(lat: number, lng: number): boolean {
+  initMunicipalityIndex();
+  if (!spatialGrid) return false;
+  if (lat < 23.8 || lat > 45.9 || lng < 122.4 || lng > 146.5) return false;
+
+  const gx = Math.floor(lng / GRID_STEP);
+  const gy = Math.floor(lat / GRID_STEP);
+  const candidates = spatialGrid.get(gridKey(gx, gy));
+  if (!candidates) return false;
+
+  for (const m of candidates) {
+    if (pointInMunicipality(lng, lat, m)) return true;
+  }
+  return false;
+}
+
+/**
  * Resolves any coordinate to an exact Japanese 都道府県 + 市区町村 (1,751 municipalities,
  * designated cities unified e.g. 神奈川県 川崎市, Tokyo 23 wards individual e.g. 東京都 渋谷区)
  * completely offline using official MLIT/SmartNews TopoJSON boundaries.

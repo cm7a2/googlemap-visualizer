@@ -7,6 +7,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Share2,
   Sun,
   X,
 } from 'lucide-react';
@@ -31,6 +32,7 @@ import {
 import {
   VIDEO_ASPECT_PRESETS,
   exportTrajectoryVideo,
+  type ExportVideoResult,
   type VideoAspectId,
 } from '../utils/videoExporter';
 
@@ -159,10 +161,12 @@ export function TrajectoryCinemaModal({
   const [videoAspect, setVideoAspect] = useState<VideoAspectId>('reels');
   const [isExporting, setIsExporting] = useState(false);
   const [exportPercent, setExportPercent] = useState(0);
+  const [exportedVideo, setExportedVideo] = useState<ExportVideoResult | null>(null);
   const [exportMessage, setExportMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
     null
   );
   const exportAbortRef = useRef<AbortController | null>(null);
+  const exportedVideoUrlRef = useRef<string | null>(null);
 
   const progressRef = useRef(prefersReducedMotion ? 1 : 0);
   const isPlayingRef = useRef(!prefersReducedMotion);
@@ -186,7 +190,6 @@ export function TrajectoryCinemaModal({
 
   // Visited municipality choropleth GeoJSON for this track
   const choroplethGeo = useMemo(() => {
-    const maxDur = Math.max(...track.municipalities.map((m) => m.durationMin), 60);
     return buildVisitedMunicipalitiesGeoJson(
       track.municipalities
         .filter((m) => m.isDomestic)
@@ -198,7 +201,7 @@ export function TrajectoryCinemaModal({
           durationMin: m.durationMin,
           visitDays: 1,
           visitCount: m.visitCount,
-          intensity: Math.min(1, Math.max(0.28, m.durationMin / maxDur)),
+          intensity: 1,
           isHomeOrWork: false,
         }))
     );
@@ -220,6 +223,10 @@ export function TrajectoryCinemaModal({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
       exportAbortRef.current?.abort();
+      if (exportedVideoUrlRef.current) {
+        URL.revokeObjectURL(exportedVideoUrlRef.current);
+        exportedVideoUrlRef.current = null;
+      }
     };
   }, [onClose, isExporting]);
 
@@ -368,18 +375,8 @@ export function TrajectoryCinemaModal({
         type: 'fill',
         source: 'cinema-munis',
         paint: {
-          'fill-color': [
-            'interpolate',
-            ['linear'],
-            ['get', 'intensity'],
-            0.0,
-            isDark ? '#115e59' : '#5eead4',
-            0.6,
-            isDark ? '#0d9488' : '#14b8a6',
-            1.0,
-            isDark ? '#f59e0b' : '#0f766e',
-          ],
-          'fill-opacity': isDark ? 0.42 : 0.3,
+          'fill-color': isDark ? '#14b8a6' : '#0d9488',
+          'fill-opacity': isDark ? 0.36 : 0.28,
         },
       });
       map.addLayer({
@@ -471,10 +468,36 @@ export function TrajectoryCinemaModal({
     setSpeed((curr) => (curr === 0.5 ? 1 : curr === 1 ? 2 : 0.5));
   };
 
+  const handleDismissExportedVideo = () => {
+    if (exportedVideoUrlRef.current) {
+      URL.revokeObjectURL(exportedVideoUrlRef.current);
+      exportedVideoUrlRef.current = null;
+    }
+    setExportedVideo(null);
+  };
+
+  const handleNativeShare = async () => {
+    if (!exportedVideo) return;
+    try {
+      await navigator.share({
+        files: [exportedVideo.file],
+        title: track.title,
+      });
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setExportMessage({
+          kind: 'err',
+          text: '共有シートを開けませんでした。下の「端末にダウンロード」をお試しください。',
+        });
+      }
+    }
+  };
+
   const handleExportVideo = async () => {
     const map = mapRef.current;
     if (!map || isExporting) return;
 
+    handleDismissExportedVideo();
     setExportMessage(null);
     setExportPercent(0);
     setIsExporting(true);
@@ -495,13 +518,8 @@ export function TrajectoryCinemaModal({
         signal: controller.signal,
       });
 
-      const mb = (result.sizeBytes / (1024 * 1024)).toFixed(1);
-      setExportMessage({
-        kind: 'ok',
-        text: result.isMp4
-          ? `${result.filename}（${mb}MB / MP4）を保存しました。そのままInstagramに投稿できます。`
-          : `${result.filename}（${mb}MB / WebM）を保存しました。`,
-      });
+      exportedVideoUrlRef.current = result.blobUrl;
+      setExportedVideo(result);
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
         setExportMessage({
@@ -631,7 +649,7 @@ export function TrajectoryCinemaModal({
                 onClick={() => exportAbortRef.current?.abort()}
               >
                 <Loader2 size={14} className="spin-icon" aria-hidden="true" />
-                <span className="tabular">書き出し中 {exportPercent}%</span>
+                <span className="tabular">作成中 {exportPercent}%</span>
               </button>
             ) : (
               <button
@@ -658,7 +676,79 @@ export function TrajectoryCinemaModal({
           </button>
         </div>
 
-        {/* Export status toast */}
+        {/* Video Ready Sheet — fresh-gesture Save/Share for iPhone & Android + inline preview! */}
+        {exportedVideo && (
+          <div id="cinema-video-ready-sheet" className="cinema-video-ready-backdrop">
+            <div className="cinema-video-ready-card" role="dialog" aria-label="書き出した動画の保存">
+              <div className="cinema-video-ready-head">
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                  <CheckCircle2 size={17} style={{ color: '#2dd4bf' }} aria-hidden="true" />
+                  <strong>動画が完成しました</strong>
+                </div>
+                <button
+                  type="button"
+                  className="cinema-toast-close"
+                  aria-label="保存パネルを閉じる"
+                  onClick={handleDismissExportedVideo}
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              </div>
+
+              <video
+                src={exportedVideo.blobUrl}
+                className="cinema-video-preview"
+                controls
+                playsInline
+                muted
+                autoPlay
+                loop
+              />
+
+              <div className="cinema-video-meta tabular">
+                {exportedVideo.isMp4 ? 'MP4' : 'WebM'} ·{' '}
+                {(exportedVideo.sizeBytes / (1024 * 1024)).toFixed(1)} MB ·{' '}
+                {VIDEO_ASPECT_PRESETS[videoAspect].shortLabel}
+              </div>
+
+              <div className="cinema-video-ready-actions">
+                {exportedVideo.canNativeShare && (
+                  <button
+                    id="btn-native-share-video"
+                    type="button"
+                    className="cinema-save-primary-btn"
+                    onClick={handleNativeShare}
+                  >
+                    <Share2 size={16} aria-hidden="true" />
+                    <span>スマホに保存・Instagramへ共有</span>
+                  </button>
+                )}
+
+                <a
+                  id="btn-direct-download-video"
+                  href={exportedVideo.blobUrl}
+                  download={exportedVideo.filename}
+                  className={
+                    exportedVideo.canNativeShare
+                      ? 'cinema-save-secondary-btn'
+                      : 'cinema-save-primary-btn'
+                  }
+                >
+                  <Download size={16} aria-hidden="true" />
+                  <span>端末にダウンロード（.{exportedVideo.extension}）</span>
+                </a>
+              </div>
+
+              <p className="cinema-video-tip">
+                {exportedVideo.canNativeShare
+                  ? 'iPhoneは「スマホに保存・共有」→「ビデオを保存」で写真アプリに保存されます。'
+                  : 'ボタンを押すと端末のダウンロードフォルダに保存されます。'}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Export error/status toast */}
         {exportMessage && (
           <div
             className={`cinema-toast ${exportMessage.kind}`}

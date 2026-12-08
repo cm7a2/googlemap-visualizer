@@ -1,5 +1,6 @@
 import {
   TRANSPORT_META,
+  type ActivityRecord,
   type DetectedTrip,
   type LatLng,
   type PathPoint,
@@ -298,6 +299,182 @@ interface RawLeg {
   outingTitle: string;
 }
 
+interface TimedWaypoint {
+  lat: number;
+  lng: number;
+  timeMs?: number;
+}
+
+/**
+ * Removes sharp GPS U-turn / ping-pong spikes (e.g., cell-tower snapbacks during ferry signal loss).
+ */
+function removeBacktrackSpikes(pts: [number, number][]): [number, number][] {
+  if (pts.length <= 2) return pts;
+  let curr = pts;
+  for (let pass = 0; pass < 3; pass++) {
+    const next: [number, number][] = [curr[0]];
+    let removedAny = false;
+    for (let i = 1; i < curr.length - 1; i++) {
+      const a = next[next.length - 1];
+      const b = curr[i];
+      const c = curr[i + 1];
+
+      const v1x = b[0] - a[0];
+      const v1y = b[1] - a[1];
+      const v2x = c[0] - b[0];
+      const v2y = c[1] - b[1];
+      const l1 = Math.hypot(v1x, v1y);
+      const l2 = Math.hypot(v2x, v2y);
+      if (l1 < 1e-6 || l2 < 1e-6) {
+        removedAny = true;
+        continue;
+      }
+
+      const cosAngle = (v1x * v2x + v1y * v2y) / (l1 * l2);
+      const ac = Math.hypot(c[0] - a[0], c[1] - a[1]);
+      // Sharp reversal (> ~110 deg) where A->C is shorter than the detour leg -> GPS bounce spike!
+      if (cosAngle < -0.34 && ac < Math.max(l1, l2) * 0.9) {
+        removedAny = true;
+        continue;
+      }
+      next.push(b);
+    }
+    next.push(curr[curr.length - 1]);
+    curr = next;
+    if (!removedAny) break;
+  }
+  return curr;
+}
+
+/**
+ * Sanitizes intermediate GPS/timelinePath waypoints for a travel leg:
+ * - Rejects impossible speed teleports & off-corridor cell-tower jumps
+ * - Enforces monotonic forward progress on ferry crossings (eliminating offshore back-and-forth jitter)
+ * - Strips hairpin U-turn GPS spikes
+ */
+export function sanitizeLegWaypoints(
+  start: LatLng,
+  intermediates: TimedWaypoint[],
+  end: LatLng,
+  mode: TransportMode
+): [number, number][] {
+  const directKm = haversineKm(start, end);
+  if (intermediates.length === 0 || directKm < 0.3) {
+    return [
+      [start.lng, start.lat],
+      [end.lng, end.lat],
+    ];
+  }
+
+  const isFerry = mode === 'ferry';
+  const maxSpeedKmh = isFerry ? 85 : mode === 'train' ? 360 : mode === 'car' || mode === 'bus' ? 190 : 260;
+  const maxCorridorKm = isFerry
+    ? Math.max(directKm * 1.65, directKm + 45)
+    : Math.max(directKm * 2.15, directKm + 80);
+
+  const dx = end.lng - start.lng;
+  const dy = end.lat - start.lat;
+  const normSq = Math.max(1e-10, dx * dx + dy * dy);
+
+  const accepted: [number, number][] = [[start.lng, start.lat]];
+  let lastPt: TimedWaypoint = { lat: start.lat, lng: start.lng };
+  let maxProj = 0;
+  let lastDistToEnd = directKm;
+
+  for (const pt of intermediates) {
+    const dStart = haversineKm(start, pt);
+    const dEnd = haversineKm(pt, end);
+
+    // 1. Corridor check: discard wild offshore/cell-tower outliers
+    if (dStart + dEnd > maxCorridorKm) continue;
+
+    // 2. Speed teleport check when timestamps exist
+    if (pt.timeMs !== undefined && lastPt.timeMs !== undefined) {
+      const dtHours = (pt.timeMs - lastPt.timeMs) / 3_600_000;
+      if (dtHours > 0) {
+        const stepKm = haversineKm(lastPt, pt);
+        if (stepKm > 2 && stepKm / dtHours > maxSpeedKmh) continue;
+      }
+    }
+
+    // 3. Monotonic forward progress on ferry crossings (and long non-walk legs)
+    const proj = ((pt.lng - start.lng) * dx + (pt.lat - start.lat) * dy) / normSq;
+    if (isFerry) {
+      if (proj < -0.04 || proj > 1.04) continue;
+      // Reject backward snapbacks along the crossing axis
+      if (proj < maxProj - 0.025) continue;
+      // Reject points moving noticeably away from destination port
+      if (dEnd > lastDistToEnd + Math.max(2.5, directKm * 0.045)) continue;
+      maxProj = Math.max(maxProj, proj);
+      lastDistToEnd = Math.min(lastDistToEnd, dEnd);
+    } else if (directKm >= 20 && mode !== 'walk') {
+      if (proj < -0.15 || proj > 1.15) continue;
+      if (proj < maxProj - 0.12) continue;
+      maxProj = Math.max(maxProj, proj);
+    }
+
+    accepted.push([pt.lng, pt.lat]);
+    lastPt = pt;
+  }
+
+  accepted.push([end.lng, end.lat]);
+  return removeBacktrackSpikes(accepted);
+}
+
+/**
+ * Deduplicates overlapping activities and filters out short signal-loss bounce segments
+ * that occur inside or right next to a ferry crossing.
+ */
+function dedupeAndCleanActivities(activities: ActivityRecord[]): ActivityRecord[] {
+  const sorted = [...activities].sort(
+    (a, b) => a.startMs - b.startMs || (b.endMs - b.startMs) - (a.endMs - a.startMs)
+  );
+
+  // 1. Drop shorter activities fully contained inside a longer activity (e.g. stray signal reconnects mid-ferry)
+  const nonNested: ActivityRecord[] = [];
+  for (const act of sorted) {
+    const prev = nonNested[nonNested.length - 1];
+    if (prev && act.startMs >= prev.startMs - 120_000 && act.endMs <= prev.endMs + 120_000) {
+      continue;
+    }
+    nonNested.push(act);
+  }
+
+  // 2. Drop brief ferry/transit ping-pong bounce segments (A->B followed by brief B->A->B glitch)
+  const cleaned: ActivityRecord[] = [];
+  for (let i = 0; i < nonNested.length; i++) {
+    const curr = nonNested[i];
+    const prev = cleaned[cleaned.length - 1];
+    const next = nonNested[i + 1];
+
+    if (
+      prev?.start &&
+      prev?.end &&
+      curr.start &&
+      curr.end &&
+      next?.end &&
+      (prev.mode === 'ferry' || curr.mode === 'ferry' || next.mode === 'ferry')
+    ) {
+      const prevDist = haversineKm(prev.start, prev.end);
+      const currBackToPrevStart = haversineKm(prev.start, curr.end);
+      const nextForwardDist = haversineKm(prev.start, next.end);
+      // Current segment bounced backward toward prev.start before next continues further forward
+      if (
+        prevDist > 5 &&
+        curr.durationMin < 45 &&
+        currBackToPrevStart < prevDist * 0.72 &&
+        nextForwardDist > prevDist * 1.05
+      ) {
+        continue;
+      }
+    }
+
+    cleaned.push(curr);
+  }
+
+  return cleaned;
+}
+
 /**
  * Extracts smoothed chronological raw legs for a single outing.
  */
@@ -314,7 +491,7 @@ function extractRawLegsForTrip(
   allPathPoints.sort((a, b) => a.timeMs - b.timeMs);
 
   const rawLegs: RawLeg[] = [];
-  const sortedActs = [...trip.activities].sort((a, b) => a.startMs - b.startMs);
+  const sortedActs = dedupeAndCleanActivities(trip.activities);
 
   for (const act of sortedActs) {
     if (!act.start || !act.end) continue;
@@ -325,21 +502,15 @@ function extractRawLegsForTrip(
     if (act.mode === 'flight') {
       coords = buildCurvedArc(act.start, act.end, 52);
     } else if (act.waypoints && act.waypoints.length >= 2) {
-      coords = smoothPolylineCatmullRom([
-        [act.start.lng, act.start.lat],
-        ...act.waypoints.map((w): [number, number] => [w.lng, w.lat]),
-        [act.end.lng, act.end.lat],
-      ]);
+      const sanitized = sanitizeLegWaypoints(act.start, act.waypoints, act.end, act.mode);
+      coords = smoothPolylineCatmullRom(sanitized);
     } else {
       const matching = allPathPoints.filter(
         (p) => p.timeMs >= act.startMs - 5 * 60_000 && p.timeMs <= act.endMs + 5 * 60_000
       );
       if (matching.length >= 2) {
-        coords = smoothPolylineCatmullRom([
-          [act.start.lng, act.start.lat],
-          ...matching.map((p): [number, number] => [p.lng, p.lat]),
-          [act.end.lng, act.end.lat],
-        ]);
+        const sanitized = sanitizeLegWaypoints(act.start, matching, act.end, act.mode);
+        coords = smoothPolylineCatmullRom(sanitized);
       } else if (directKm > 350 && act.mode === 'other') {
         coords = buildCurvedArc(act.start, act.end, 44);
       } else {
@@ -796,6 +967,11 @@ export function sampleCinemaFrame(
   }
 
   const area = lookupMunicipality(headPoint[1], headPoint[0]);
+  let currentAreaLabel = area.fullLabel;
+  if (currentMode === 'ferry' || area.code.startsWith('intl:other:')) {
+    currentAreaLabel = '海上';
+  }
+
   const rippleDuration = 0.085;
   const stopStates: CinemaStopState[] = track.stops.map((stop) => {
     const triggerAt = Math.max(0.01, stop.reachProgress - 0.012);
@@ -824,7 +1000,7 @@ export function sampleCinemaFrame(
     traveledKm: targetKm,
     progress,
     currentMode,
-    currentAreaLabel: area.fullLabel,
+    currentAreaLabel,
     activeOutingTitle,
     stopStates,
   };

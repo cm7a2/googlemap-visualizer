@@ -15,6 +15,7 @@ import {
   buildPeriodOutingTrack,
   sampleCinemaFrame,
   sampleTrackAtProgress,
+  sanitizeLegWaypoints,
   smoothPolylineCatmullRom,
 } from '../routeAnimation';
 import { buildSampleTimelineJson } from '../sampleData';
@@ -323,5 +324,96 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(frameMid.tailCoords.length).toBeGreaterThanOrEqual(2);
     expect(frameMid.traveledKm).toBeGreaterThan(1000);
     expect(frameMid.activeOutingTitle.length).toBeGreaterThan(0);
+  });
+
+  it('requires >= 10 min stays, preserves 北海道 in multi-prefecture titles, labels offshore ferry as 海上, and strips ferry backtrack glitches', () => {
+    // 1. Visits < 10 min excluded; 北海道 + 青森県 keeps 北海道 (not 北海!)
+    const ferryTripJson = [
+      {
+        startTime: '2026-07-01T00:00:00+09:00',
+        endTime: '2026-07-01T07:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.6612,139.6982' },
+        },
+      },
+      // Brief 5-minute pass-through stop in 茨城県 大洗町 -> must NOT be counted as stayed municipality
+      {
+        startTime: '2026-07-01T18:00:00+09:00',
+        endTime: '2026-07-01T18:05:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeLocation: 'geo:36.3131,140.5747' },
+        },
+      },
+      // Ferry crossing Oarai -> Tomakomai across open ocean
+      {
+        startTime: '2026-07-01T19:00:00+09:00',
+        endTime: '2026-07-02T13:30:00+09:00',
+        activity: {
+          start: 'geo:36.3131,140.5747',
+          end: 'geo:42.6345,141.6305',
+          distanceMeters: '750000',
+          topCandidate: { type: 'IN_FERRY' },
+        },
+      },
+      // Stay in 北海道 苫小牧市 (>= 10 min)
+      {
+        startTime: '2026-07-02T14:00:00+09:00',
+        endTime: '2026-07-03T09:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeLocation: 'geo:42.6362,141.6054' },
+        },
+      },
+      // Stay in 青森県 青森市 (>= 10 min) -> multi-prefecture title must say 北海道・青森 (never 北海!)
+      {
+        startTime: '2026-07-03T14:00:00+09:00',
+        endTime: '2026-07-04T10:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeLocation: 'geo:40.8222,140.7474' },
+        },
+      },
+    ];
+
+    const parsed = parseTimelineFiles([{ name: 'ferry.json', data: ferryTripJson }]);
+    const home = detectHomeBase(parsed);
+    const trips = detectAllTrips(parsed, home, 50, {});
+    expect(trips).toHaveLength(1);
+    expect(trips[0].title).toContain('北海道');
+    expect(trips[0].title).not.toContain('北海・');
+    // 5-minute Oarai stop must be excluded from stayed municipalities
+    expect(trips[0].municipalities.some((m) => m.municipality.includes('大洗'))).toBe(false);
+
+    // 2. Offshore ferry midpoint should display 海上 (never 海外)
+    const track = buildOutingRouteTrack(trips[0], home);
+    const ferryLeg = track.legs.find((l) => l.mode === 'ferry');
+    expect(ferryLeg).toBeDefined();
+    const ferryMidProgress =
+      (ferryLeg!.startCumKm + ferryLeg!.legLengthKm * 0.5) / track.totalLengthKm;
+    const midFrame = sampleCinemaFrame(track, ferryMidProgress);
+    expect(midFrame.currentAreaLabel).toBe('海上');
+
+    // 3. Ferry GPS signal-loss backtracking correction
+    const start = { lat: 36.3131, lng: 140.5747 }; // Oarai
+    const end = { lat: 42.6345, lng: 141.6305 }; // Tomakomai
+    const noisyWaypoints = [
+      { lat: 37.8, lng: 141.3, timeMs: 1_000_000 },
+      { lat: 39.2, lng: 142.3, timeMs: 5_000_000 },
+      // Glitch: signal cut snaps backward to 36.5 (near Oarai!)
+      { lat: 36.5, lng: 140.7, timeMs: 6_000_000 },
+      // Glitch: wild sideways cell-tower outlier far inland
+      { lat: 39.5, lng: 138.0, timeMs: 7_000_000 },
+      { lat: 40.9, lng: 141.9, timeMs: 10_000_000 },
+    ];
+    const sanitized = sanitizeLegWaypoints(start, noisyWaypoints, end, 'ferry');
+    // Verify latitudes increase monotonically (zero backward bounce!)
+    for (let i = 1; i < sanitized.length; i++) {
+      expect(sanitized[i][1]).toBeGreaterThanOrEqual(sanitized[i - 1][1]);
+    }
+    // Verify both glitch points were dropped
+    expect(sanitized.some(([, lat]) => Math.abs(lat - 36.5) < 0.05)).toBe(false);
+    expect(sanitized.some(([lng]) => Math.abs(lng - 138.0) < 0.05)).toBe(false);
   });
 });

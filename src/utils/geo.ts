@@ -123,8 +123,10 @@ export function lookupOfflineArea(lat: number, lng: number): GeoAreaInfo {
 
   let result: GeoAreaInfo;
   if (bestDist <= Math.max(best.radiusKm * 2.2, 85)) {
+    const shortPref =
+      best.prefecture === '北海道' ? '北海道' : best.prefecture.replace(/[都府県]$/, '');
     const label = best.isDomestic
-      ? best.name.includes(best.prefecture.replace(/[都道府県]$/, ''))
+      ? best.name.includes(shortPref)
         ? `${best.prefecture} ${best.name}`
         : `${best.prefecture}・${best.name}`
       : `${best.country}・${best.name}`;

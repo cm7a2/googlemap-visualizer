@@ -403,18 +403,8 @@ export function OutingMapView({
         type: 'fill',
         source: 'visited-munis',
         paint: {
-          'fill-color': [
-            'interpolate',
-            ['linear'],
-            ['get', 'intensity'],
-            0.0,
-            isDark ? '#115e59' : '#5eead4',
-            0.55,
-            isDark ? '#14b8a6' : '#0d9488',
-            1.0,
-            isDark ? '#f59e0b' : '#0f766e',
-          ],
-          'fill-opacity': isDark ? 0.56 : 0.38,
+          'fill-color': isDark ? '#14b8a6' : '#0d9488',
+          'fill-opacity': isDark ? 0.4 : 0.3,
         },
       });
       map.addLayer({
