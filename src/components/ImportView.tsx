@@ -28,9 +28,9 @@ export function ImportView({
   return (
     <div className="import-wrap">
       <section className="import-hero">
-        <h1>Googleマップ タイムラインを、端末内だけで分析</h1>
+        <h1>1年の軌跡を、スマホのブラウザだけで振り返る</h1>
         <p>
-          スマートフォンからエクスポートしたタイムラインJSONを選び、徒歩・電車・車などの移動集計、滞在マップ、旅行先一覧を期間ごとに振り返ることができます。
+          GoogleマップのタイムラインJSONを読み込むと、年別・月別・全期間の移動距離・移動手段・都道府県＋市区町村ごとの滞在時間、そしてスタイリッシュな軌跡マップを完全ローカルで可視化します。
         </p>
       </section>
 

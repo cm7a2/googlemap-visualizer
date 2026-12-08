@@ -11,7 +11,7 @@ import {
   formatPercent,
   formatTimeHM,
 } from '../utils/format';
-import { lookupOfflineArea } from '../utils/geo';
+import { lookupMunicipality } from '../utils/municipalityLookup';
 import { TransportIcon } from './TransportIcon';
 
 interface TransportTabProps {
@@ -125,10 +125,10 @@ export function TransportTab({ analytics, onFocusActivityOnMap }: TransportTabPr
             {longestMoves.map((act, index) => {
               const meta = TRANSPORT_META[act.mode];
               const startArea = act.start
-                ? lookupOfflineArea(act.start.lat, act.start.lng).label
+                ? lookupMunicipality(act.start.lat, act.start.lng).fullLabel
                 : null;
               const endArea = act.end
-                ? lookupOfflineArea(act.end.lat, act.end.lng).label
+                ? lookupMunicipality(act.end.lat, act.end.lng).fullLabel
                 : null;
               const routeLabel =
                 startArea && endArea

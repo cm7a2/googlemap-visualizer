@@ -5,9 +5,11 @@ import {
   type AggregatedPlace,
   type DetectedTrip,
   type LatLng,
+  type MunicipalityStat,
   type ParsedTimelineData,
   type PathSegment,
   type PeriodFilter,
+  type PrefectureStat,
   type SemanticPlaceType,
   type TimeSeriesBucket,
   type TimelineAnalytics,
@@ -17,7 +19,8 @@ import {
   type TripDaySchedule,
   type VisitRecord,
 } from '../types/timeline';
-import { haversineKm, lookupOfflineArea } from './geo';
+import { haversineKm } from './geo';
+import { lookupMunicipality } from './municipalityLookup';
 
 export interface HomeBaseInfo extends LatLng {
   areaLabel: string;
@@ -44,11 +47,11 @@ export function detectHomeBase(data: ParsedTimelineData): HomeBaseInfo | null {
   // 1. Android userLocationProfile HOME
   const profileHome = data.frequentPlaces.find((p) => p.semanticType === 'home');
   if (profileHome) {
-    const area = lookupOfflineArea(profileHome.lat, profileHome.lng);
+    const area = lookupMunicipality(profileHome.lat, profileHome.lng);
     return {
       lat: profileHome.lat,
       lng: profileHome.lng,
-      areaLabel: area.label,
+      areaLabel: area.fullLabel,
       source: 'タイムライン設定（自宅）',
     };
   }
@@ -56,20 +59,19 @@ export function detectHomeBase(data: ParsedTimelineData): HomeBaseInfo | null {
   // 2. Visits explicitly tagged HOME / INFERRED_HOME
   const homeVisits = data.visits.filter((v) => v.semanticType === 'home');
   if (homeVisits.length > 0) {
-    // Cluster within 500m and take the cluster with max stay duration
     const best = pickDominantCluster(homeVisits, 0.5);
     if (best) {
-      const area = lookupOfflineArea(best.lat, best.lng);
+      const area = lookupMunicipality(best.lat, best.lng);
       return {
         lat: best.lat,
         lng: best.lng,
-        areaLabel: area.label,
+        areaLabel: area.fullLabel,
         source: '自宅タグの滞在履歴',
       };
     }
   }
 
-  // 3. Fallback: nighttime stays (duration >= 180 min or late-night hours)
+  // 3. Fallback: nighttime stays (duration >= 240 min or late-night hours)
   if (data.visits.length === 0) return null;
   const nightVisits = data.visits.filter((v) => {
     if (v.durationMin >= 240) return true;
@@ -82,11 +84,11 @@ export function detectHomeBase(data: ParsedTimelineData): HomeBaseInfo | null {
   const best = pickDominantCluster(candidates, 0.5);
   if (!best) return null;
 
-  const area = lookupOfflineArea(best.lat, best.lng);
+  const area = lookupMunicipality(best.lat, best.lng);
   return {
     lat: best.lat,
     lng: best.lng,
-    areaLabel: area.label,
+    areaLabel: area.fullLabel,
     source: '夜間滞在パターンからの自動推定',
   };
 }
@@ -171,27 +173,226 @@ export function getVisitPlaceKey(visit: VisitRecord): string {
 
 export function getVisitDisplayName(
   visit: VisitRecord,
-  customNames: Record<string, string>,
-  osmNames: Record<string, string> = {}
+  customNames: Record<string, string>
 ): string {
   const key = getVisitPlaceKey(visit);
   if (customNames[key]) return customNames[key];
   if (visit.placeName) return visit.placeName;
-  if (osmNames[key]) return osmNames[key];
   if (visit.semanticType === 'home') return '自宅';
   if (visit.semanticType === 'work') return '職場・学校';
-  const area = lookupOfflineArea(visit.lat, visit.lng);
-  return area.label;
+  const area = lookupMunicipality(visit.lat, visit.lng);
+  return area.fullLabel;
 }
 
 /**
- * Clusters individual visits into unique stayed locations for the Map & Places ranking.
+ * Groups all stayed visits cleanly by 都道府県 + 市区町村 (1,751 Japanese municipalities + overseas),
+ * tracking both total stay duration and outing-only duration (excluding home/work).
+ */
+export function aggregateMunicipalities(
+  visits: VisitRecord[],
+  homeBase: HomeBaseInfo | null
+): MunicipalityStat[] {
+  interface MutableMuni {
+    code: string;
+    prefecture: string;
+    municipality: string;
+    fullLabel: string;
+    country: string;
+    isDomestic: boolean;
+    totalDurationMin: number;
+    visitCount: number;
+    daysSet: Set<string>;
+    outingDurationMin: number;
+    outingVisitCount: number;
+    outingDaysSet: Set<string>;
+    hasHome: boolean;
+    hasWork: boolean;
+    firstVisitDate: string;
+    lastVisitDate: string;
+    latWeightedSum: number;
+    lngWeightedSum: number;
+    weightSum: number;
+  }
+
+  const map = new Map<string, MutableMuni>();
+
+  for (const v of visits) {
+    const info = lookupMunicipality(v.lat, v.lng);
+    const isHomeOrWork = v.semanticType === 'home' || v.semanticType === 'work';
+    const weight = Math.max(v.durationMin, 10);
+
+    let entry = map.get(info.code);
+    if (!entry) {
+      entry = {
+        code: info.code,
+        prefecture: info.prefecture,
+        municipality: info.municipality,
+        fullLabel: info.fullLabel,
+        country: info.country,
+        isDomestic: info.isDomestic,
+        totalDurationMin: 0,
+        visitCount: 0,
+        daysSet: new Set<string>(),
+        outingDurationMin: 0,
+        outingVisitCount: 0,
+        outingDaysSet: new Set<string>(),
+        hasHome: false,
+        hasWork: false,
+        firstVisitDate: v.localDate,
+        lastVisitDate: v.localDate,
+        latWeightedSum: 0,
+        lngWeightedSum: 0,
+        weightSum: 0,
+      };
+      map.set(info.code, entry);
+    }
+
+    entry.totalDurationMin += v.durationMin;
+    entry.visitCount += 1;
+    entry.daysSet.add(v.localDate);
+    if (v.semanticType === 'home') entry.hasHome = true;
+    if (v.semanticType === 'work') entry.hasWork = true;
+
+    if (!isHomeOrWork) {
+      entry.outingDurationMin += v.durationMin;
+      entry.outingVisitCount += 1;
+      entry.outingDaysSet.add(v.localDate);
+    }
+
+    if (v.localDate < entry.firstVisitDate) entry.firstVisitDate = v.localDate;
+    if (v.localDate > entry.lastVisitDate) entry.lastVisitDate = v.localDate;
+
+    entry.latWeightedSum += v.lat * weight;
+    entry.lngWeightedSum += v.lng * weight;
+    entry.weightSum += weight;
+  }
+
+  const result: MunicipalityStat[] = [];
+  for (const m of map.values()) {
+    const center: LatLng = {
+      lat: m.latWeightedSum / Math.max(m.weightSum, 1),
+      lng: m.lngWeightedSum / Math.max(m.weightSum, 1),
+    };
+    result.push({
+      code: m.code,
+      prefecture: m.prefecture,
+      municipality: m.municipality,
+      fullLabel: m.fullLabel,
+      country: m.country,
+      isDomestic: m.isDomestic,
+      totalDurationMin: m.totalDurationMin,
+      visitCount: m.visitCount,
+      visitDays: m.daysSet.size,
+      outingDurationMin: m.outingDurationMin,
+      outingVisitCount: m.outingVisitCount,
+      outingVisitDays: m.outingDaysSet.size,
+      hasHome: m.hasHome,
+      hasWork: m.hasWork,
+      firstVisitDate: m.firstVisitDate,
+      lastVisitDate: m.lastVisitDate,
+      center,
+      distanceFromHomeKm: homeBase ? haversineKm(homeBase, center) : null,
+    });
+  }
+
+  result.sort((a, b) => b.totalDurationMin - a.totalDurationMin || b.visitCount - a.visitCount);
+  return result;
+}
+
+/**
+ * Rolls municipality statistics up into prefecture-level summaries (preserving child municipalities).
+ */
+export function aggregatePrefectures(
+  visits: VisitRecord[],
+  municipalities: MunicipalityStat[]
+): PrefectureStat[] {
+  const daysByPref = new Map<string, Set<string>>();
+  const outingDaysByPref = new Map<string, Set<string>>();
+
+  for (const v of visits) {
+    const info = lookupMunicipality(v.lat, v.lng);
+    let dSet = daysByPref.get(info.prefecture);
+    if (!dSet) {
+      dSet = new Set<string>();
+      daysByPref.set(info.prefecture, dSet);
+    }
+    dSet.add(v.localDate);
+
+    if (v.semanticType !== 'home' && v.semanticType !== 'work') {
+      let oSet = outingDaysByPref.get(info.prefecture);
+      if (!oSet) {
+        oSet = new Set<string>();
+        outingDaysByPref.set(info.prefecture, oSet);
+      }
+      oSet.add(v.localDate);
+    }
+  }
+
+  const byPref = new Map<string, MunicipalityStat[]>();
+  for (const m of municipalities) {
+    let list = byPref.get(m.prefecture);
+    if (!list) {
+      list = [];
+      byPref.set(m.prefecture, list);
+    }
+    list.push(m);
+  }
+
+  const result: PrefectureStat[] = [];
+  for (const [prefecture, list] of byPref.entries()) {
+    list.sort((a, b) => b.totalDurationMin - a.totalDurationMin);
+    let totalDurationMin = 0;
+    let outingDurationMin = 0;
+    let visitCount = 0;
+    let outingVisitCount = 0;
+    let firstVisitDate = list[0].firstVisitDate;
+    let lastVisitDate = list[0].lastVisitDate;
+    let latSum = 0;
+    let lngSum = 0;
+    let wSum = 0;
+
+    for (const m of list) {
+      totalDurationMin += m.totalDurationMin;
+      outingDurationMin += m.outingDurationMin;
+      visitCount += m.visitCount;
+      outingVisitCount += m.outingVisitCount;
+      if (m.firstVisitDate < firstVisitDate) firstVisitDate = m.firstVisitDate;
+      if (m.lastVisitDate > lastVisitDate) lastVisitDate = m.lastVisitDate;
+      const w = Math.max(m.totalDurationMin, 10);
+      latSum += m.center.lat * w;
+      lngSum += m.center.lng * w;
+      wSum += w;
+    }
+
+    result.push({
+      prefecture,
+      country: list[0].country,
+      isDomestic: list[0].isDomestic,
+      totalDurationMin,
+      outingDurationMin,
+      visitCount,
+      outingVisitCount,
+      visitDays: daysByPref.get(prefecture)?.size ?? list.length,
+      outingVisitDays: outingDaysByPref.get(prefecture)?.size ?? 0,
+      municipalityCount: list.length,
+      municipalities: list,
+      firstVisitDate,
+      lastVisitDate,
+      center: { lat: latSum / Math.max(wSum, 1), lng: lngSum / Math.max(wSum, 1) },
+    });
+  }
+
+  result.sort((a, b) => b.totalDurationMin - a.totalDurationMin || b.visitCount - a.visitCount);
+  return result;
+}
+
+/**
+ * Clusters individual visits into unique stayed locations (kept for detailed lookups).
  */
 export function aggregatePlaces(
   visits: VisitRecord[],
   homeBase: HomeBaseInfo | null,
-  customNames: Record<string, string>,
-  osmNames: Record<string, string> = {}
+  customNames: Record<string, string>
 ): AggregatedPlace[] {
   interface MutablePlace {
     id: string;
@@ -248,7 +449,6 @@ export function aggregatePlaces(
         });
       }
     } else {
-      // Cluster unnamed coordinates within 120m
       let matched: MutablePlace | undefined;
       for (const c of spatialClusters) {
         if (Math.abs(c.lat - v.lat) < 0.002 && Math.abs(c.lng - v.lng) < 0.002) {
@@ -280,13 +480,12 @@ export function aggregatePlaces(
 
   const all = [...byPlaceId.values(), ...spatialClusters];
   const result: AggregatedPlace[] = all.map((p) => {
-    const area = lookupOfflineArea(p.lat, p.lng);
+    const area = lookupMunicipality(p.lat, p.lng);
     const customName = customNames[p.id];
-    const osmName = osmNames[p.id];
-    let displayName = customName || p.placeName || osmName || area.label;
-    if (!customName && !p.placeName && !osmName) {
-      if (p.semanticType === 'home') displayName = `自宅（${area.label}）`;
-      else if (p.semanticType === 'work') displayName = `職場・学校（${area.label}）`;
+    let displayName = customName || p.placeName || area.fullLabel;
+    if (!customName && !p.placeName) {
+      if (p.semanticType === 'home') displayName = `自宅（${area.fullLabel}）`;
+      else if (p.semanticType === 'work') displayName = `職場・学校（${area.fullLabel}）`;
     }
 
     return {
@@ -296,12 +495,11 @@ export function aggregatePlaces(
       lng: p.lng,
       semanticType: p.semanticType,
       displayName,
-      areaLabel: area.label,
+      areaLabel: area.fullLabel,
       prefecture: area.prefecture,
       country: area.country,
       isDomestic: area.isDomestic,
       customName,
-      osmName,
       visitCount: p.visits.length,
       totalDurationMin: p.totalDurationMin,
       firstVisitDate: p.firstVisitDate,
@@ -323,12 +521,10 @@ export function detectAllTrips(
   data: ParsedTimelineData,
   homeBase: HomeBaseInfo | null,
   thresholdKm: number,
-  customNames: Record<string, string>,
-  osmNames: Record<string, string> = {}
+  customNames: Record<string, string>
 ): DetectedTrip[] {
   if (!homeBase || data.visits.length === 0) return [];
 
-  // Identify visits away from home (>= thresholdKm)
   interface AwayVisit {
     visit: VisitRecord;
     distKm: number;
@@ -345,15 +541,11 @@ export function detectAllTrips(
 
   if (awayVisits.length === 0) return [];
 
-  // Group away visits into contiguous trips.
-  // Two away visits belong to the same trip if the user did NOT return home between them
-  // AND the time gap between them is <= 36 hours.
   const homeVisits = data.visits.filter(
     (v) => v.semanticType === 'home' || haversineKm(homeBase, v) < Math.min(15, thresholdKm * 0.35)
   );
 
   const hasReturnedHomeBetween = (t1: number, t2: number): boolean => {
-    // Binary search for any home visit starting in (t1, t2) with duration >= 20 min
     let lo = 0;
     let hi = homeVisits.length - 1;
     while (lo <= hi) {
@@ -397,7 +589,6 @@ export function detectAllTrips(
     const totalStayMin = visits.reduce((sum, v) => sum + v.durationMin, 0);
     const maxDistKm = Math.max(...group.map((g) => g.distKm));
 
-    // Ignore fleeting pass-through glitches unless clearly far away or stayed >= 40 min
     if (visits.length === 1 && totalStayMin < 40 && maxDistKm < thresholdKm * 1.5) {
       continue;
     }
@@ -405,8 +596,6 @@ export function detectAllTrips(
     const firstStartMs = visits[0].startMs;
     const lastEndMs = visits[visits.length - 1].endMs;
 
-    // Collect activities belonging to this trip (including outbound leg up to 6h prior
-    // and return leg up to 6h after, as long as they don't overlap another trip)
     const outboundWindowStart = firstStartMs - 6 * 3_600_000;
     const returnWindowEnd = lastEndMs + 6 * 3_600_000;
     const tripActivities = data.activities.filter(
@@ -418,17 +607,16 @@ export function detectAllTrips(
     const days = countCalendarDays(startDate, endDate);
     const nights = Math.max(0, days - 1);
 
-    // Aggregate areas, prefectures, countries weighted by stay duration
-    const areaDurations = new Map<
+    // Aggregate municipalities, prefectures, countries weighted by stay duration
+    const muniDurations = new Map<
       string,
-      { shortName: string; prefecture: string; country: string; isDomestic: boolean; minutes: number; isAirport: boolean }
+      { municipality: string; prefecture: string; country: string; isDomestic: boolean; minutes: number }
     >();
     const prefSet = new Set<string>();
     const countrySet = new Set<string>();
 
     for (const v of visits) {
-      const area = lookupOfflineArea(v.lat, v.lng);
-      const isAirport = area.label.includes('空港');
+      const area = lookupMunicipality(v.lat, v.lng);
       if (area.isDomestic) {
         prefSet.add(area.prefecture);
         countrySet.add('日本');
@@ -436,57 +624,45 @@ export function detectAllTrips(
         countrySet.add(area.country);
       }
 
-      const shortName = area.isDomestic
-        ? area.label.replace(/^.+?[都道府県][・\s]?/, '') || area.prefecture
-        : area.label;
-
-      const key = `${area.prefecture}|${shortName}`;
-      const existing = areaDurations.get(key);
+      const key = area.code;
+      const existing = muniDurations.get(key);
       const weight = Math.max(v.durationMin, 20);
       if (existing) {
         existing.minutes += weight;
       } else {
-        areaDurations.set(key, {
-          shortName,
+        muniDurations.set(key, {
+          municipality: area.municipality,
           prefecture: area.prefecture,
           country: area.country,
           isDomestic: area.isDomestic,
           minutes: weight,
-          isAirport,
         });
       }
     }
 
-    const sortedAreas = Array.from(areaDurations.values()).sort((a, b) => b.minutes - a.minutes);
-    const nonAirportAreas = sortedAreas.filter((a) => !a.isAirport);
-    const primaryAreas = nonAirportAreas.length > 0 ? nonAirportAreas : sortedAreas;
-
-    const isInternational = sortedAreas.some((a) => !a.isDomestic);
+    const sortedMunis = Array.from(muniDurations.values()).sort((a, b) => b.minutes - a.minutes);
+    const isInternational = sortedMunis.some((a) => !a.isDomestic);
     const prefectures = Array.from(prefSet);
     const countries = Array.from(countrySet);
 
-    // Craft a clean, human-readable Japanese destination title
     let title = '旅行';
     if (isInternational) {
-      const intlAreas = primaryAreas.filter((a) => !a.isDomestic);
-      const topIntl = (intlAreas.length > 0 ? intlAreas : primaryAreas)
+      const intlAreas = sortedMunis.filter((a) => !a.isDomestic);
+      const topIntl = (intlAreas.length > 0 ? intlAreas : sortedMunis)
         .slice(0, 2)
-        .map((a) => a.shortName);
-      title = topIntl.join('・');
+        .map((a) => `${a.country} ${a.municipality}`);
+      title = Array.from(new Set(topIntl)).join('・');
     } else if (prefectures.length === 1) {
       const pref = prefectures[0];
-      const topCities = primaryAreas
+      const topCities = sortedMunis
         .filter((a) => a.prefecture === pref)
         .slice(0, 2)
-        .map((a) => a.shortName.replace(/市$/, '').split('・')[0]);
-      const uniqueCities = Array.from(new Set(topCities)).filter(
-        (c) => c && c !== pref.replace(/[都道府県]$/, '')
-      );
+        .map((a) => a.municipality);
+      const uniqueCities = Array.from(new Set(topCities));
       title = uniqueCities.length > 0 ? `${pref}（${uniqueCities.join('・')}）` : pref;
     } else if (prefectures.length > 1) {
-      // Rank prefectures by stay duration
       const prefMinutes = new Map<string, number>();
-      for (const a of primaryAreas) {
+      for (const a of sortedMunis) {
         prefMinutes.set(a.prefecture, (prefMinutes.get(a.prefecture) ?? 0) + a.minutes);
       }
       const topPrefs = Array.from(prefMinutes.entries())
@@ -496,7 +672,6 @@ export function detectAllTrips(
       title = topPrefs.join('・');
     }
 
-    // Transport modes used (ordered by total distance descending)
     const modeDist = new Map<TransportMode, number>();
     let totalMoveDistanceKm = 0;
     for (const a of tripActivities) {
@@ -509,12 +684,8 @@ export function detectAllTrips(
       .sort((a, b) => b[1] - a[1])
       .map(([m]) => m);
 
-    // Unique spots inside trip
-    const spotKeys = new Set(
-      visits.map((v) => v.placeId ?? `${v.lat.toFixed(3)},${v.lng.toFixed(3)}`)
-    );
+    const uniqueMuniCount = muniDurations.size;
 
-    // Center & bounds
     let minLat = visits[0].lat;
     let maxLat = visits[0].lat;
     let minLng = visits[0].lng;
@@ -530,13 +701,11 @@ export function detectAllTrips(
       if (v.lng > maxLng) maxLng = v.lng;
     }
 
-    // Check if an Android timelineMemory.trip overlaps this trip
     const fromMemoryHint = data.tripHints.some(
       (h) => h.startMs <= lastEndMs + 12 * 3_600_000 && h.endMs >= firstStartMs - 12 * 3_600_000
     );
 
-    // Build day-by-day itinerary
-    const schedule = buildTripSchedule(visits, tripActivities, customNames, osmNames);
+    const schedule = buildTripSchedule(visits, tripActivities, customNames);
 
     trips.push({
       id: `trip-${startDate}-${idx}`,
@@ -554,7 +723,7 @@ export function detectAllTrips(
       totalMoveDistanceKm,
       modesUsed,
       visitCount: visits.length,
-      uniqueSpotCount: spotKeys.size,
+      uniqueSpotCount: uniqueMuniCount,
       center: { lat: sumLat / visits.length, lng: sumLng / visits.length },
       bounds: [
         { lat: minLat, lng: minLng },
@@ -567,7 +736,6 @@ export function detectAllTrips(
     });
   }
 
-  // Newest trips first
   trips.sort((a, b) => b.startMs - a.startMs);
   return trips;
 }
@@ -575,8 +743,7 @@ export function detectAllTrips(
 function buildTripSchedule(
   visits: VisitRecord[],
   activities: ActivityRecord[],
-  customNames: Record<string, string>,
-  osmNames: Record<string, string>
+  customNames: Record<string, string>
 ): TripDaySchedule[] {
   const byDate = new Map<string, TripDayItem[]>();
 
@@ -590,15 +757,15 @@ function buildTripSchedule(
   };
 
   for (const v of visits) {
-    const area = lookupOfflineArea(v.lat, v.lng);
-    const name = getVisitDisplayName(v, customNames, osmNames);
+    const area = lookupMunicipality(v.lat, v.lng);
+    const name = getVisitDisplayName(v, customNames);
     pushItem(v.localDate, {
       type: 'visit',
       startMs: v.startMs,
       endMs: v.endMs,
       durationMin: v.durationMin,
       title: name,
-      subtitle: name !== area.label ? area.label : undefined,
+      subtitle: name !== area.fullLabel ? area.fullLabel : undefined,
       placeKey: getVisitPlaceKey(v),
       lat: v.lat,
       lng: v.lng,
@@ -646,7 +813,7 @@ function tripMatchesPeriod(trip: DetectedTrip, period: PeriodFilter): boolean {
 }
 
 /**
- * Computes all aggregated metrics, time-series buckets, ranked places,
+ * Computes all aggregated metrics, time-series buckets, prefecture + municipality stay stats,
  * and trips for the selected period filter.
  */
 export function computeTimelineAnalytics(
@@ -654,15 +821,13 @@ export function computeTimelineAnalytics(
   period: PeriodFilter,
   homeBase: HomeBaseInfo | null,
   allTrips: DetectedTrip[],
-  customNames: Record<string, string>,
-  osmNames: Record<string, string> = {}
+  customNames: Record<string, string>
 ): TimelineAnalytics {
   const visits = filterVisitsByPeriod(data.visits, period);
   const activities = filterActivitiesByPeriod(data.activities, period);
   const paths = filterPathsByPeriod(data.paths, period);
   const trips = allTrips.filter((t) => tripMatchesPeriod(t, period));
 
-  // Transport breakdown
   const distByMode = createEmptyModeMap();
   const durByMode = createEmptyModeMap();
   const countByMode = createEmptyModeMap();
@@ -696,20 +861,19 @@ export function computeTimelineAnalytics(
   }
 
   let totalStayDurationMin = 0;
-  const visitedPrefSet = new Set<string>();
-  const visitedCountrySet = new Set<string>();
-
   for (const v of visits) {
     totalStayDurationMin += v.durationMin;
     activeDateSet.add(v.localDate);
-    const area = lookupOfflineArea(v.lat, v.lng);
-    if (area.isDomestic) {
-      visitedPrefSet.add(area.prefecture);
-      visitedCountrySet.add('日本');
-    } else if (area.country !== '海外') {
-      visitedCountrySet.add(area.country);
-    }
   }
+
+  const municipalities = aggregateMunicipalities(visits, homeBase);
+  const prefectures = aggregatePrefectures(visits, municipalities);
+  const visitedPrefectures = prefectures
+    .filter((p) => p.isDomestic)
+    .map((p) => p.prefecture);
+  const visitedCountries = Array.from(
+    new Set(municipalities.map((m) => m.country).filter((c) => c !== '海外'))
+  );
 
   const transportStats: TransportModeStat[] = TRANSPORT_ORDER.map((mode) => {
     const distanceKm = distByMode[mode];
@@ -730,7 +894,6 @@ export function computeTimelineAnalytics(
     .filter((s) => s.count > 0 || s.distanceKm > 0)
     .sort((a, b) => b.distanceKm - a.distanceKm);
 
-  // Build Time-Series Buckets depending on period mode
   const timeSeries = buildTimeSeries(visits, activities, period, data.availableYears);
 
   let mostActiveBucket: TimeSeriesBucket | null = null;
@@ -740,7 +903,7 @@ export function computeTimelineAnalytics(
     }
   }
 
-  const places = aggregatePlaces(visits, homeBase, customNames, osmNames);
+  const places = aggregatePlaces(visits, homeBase, customNames);
 
   return {
     visits,
@@ -750,14 +913,16 @@ export function computeTimelineAnalytics(
     totalMoveDurationMin,
     totalStayDurationMin,
     activeDays: activeDateSet.size,
-    uniquePlacesCount: places.length,
+    uniquePlacesCount: municipalities.length,
     transportStats,
     timeSeries,
     places,
+    municipalities,
+    prefectures,
     homeBase,
     trips,
-    visitedPrefectures: Array.from(visitedPrefSet),
-    visitedCountries: Array.from(visitedCountrySet),
+    visitedPrefectures,
+    visitedCountries,
     longestActivity,
     mostActiveBucket:
       mostActiveBucket && mostActiveBucket.totalDistanceKm > 0 ? mostActiveBucket : null,
@@ -777,7 +942,6 @@ function buildTimeSeries(
   if (period.mode === 'all') {
     const yearsAsc = [...availableYears].sort((a, b) => a - b);
     if (yearsAsc.length >= 2) {
-      // Yearly buckets
       for (const y of yearsAsc) {
         buckets.set(String(y), {
           key: String(y),
@@ -804,7 +968,6 @@ function buildTimeSeries(
       return Array.from(buckets.values());
     }
 
-    // Single year present in All mode -> show monthly buckets for that year
     const singleYear = yearsAsc[0] ?? period.year;
     return buildMonthlyBuckets(visits, activities, singleYear);
   }
@@ -813,7 +976,6 @@ function buildTimeSeries(
     return buildMonthlyBuckets(visits, activities, period.year);
   }
 
-  // Month mode -> Daily buckets 1..daysInMonth
   const daysInMonth = new Date(period.year, period.month, 0).getDate();
   for (let day = 1; day <= daysInMonth; day++) {
     const key = `${period.year}-${String(period.month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;

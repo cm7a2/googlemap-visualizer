@@ -1,22 +1,23 @@
 import {
-  Activity,
-  BarChart3,
+  Building2,
   Compass,
   FolderOpen,
   Luggage,
   Map as MapIcon,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AreasTab } from './components/AreasTab';
 import { ImportView } from './components/ImportView';
-import { MapTab, type MapFocusTarget } from './components/MapTab';
+import { ModernMapView, type MapFocusTarget } from './components/ModernMapView';
 import { OverviewTab } from './components/OverviewTab';
 import { PeriodFilterBar } from './components/PeriodFilterBar';
-import { TransportTab } from './components/TransportTab';
 import { TripsTab } from './components/TripsTab';
 import type {
   ActivityRecord,
   DetectedTrip,
+  MunicipalityStat,
   ParsedTimelineData,
   PeriodFilter,
 } from './types/timeline';
@@ -25,46 +26,21 @@ import {
   detectAllTrips,
   detectHomeBase,
 } from './utils/analytics';
-import {
-  lookupSpotsViaOverpass,
-  type SpotLookupInput,
-  type SpotLookupResult,
-} from './utils/overpass';
 import { buildSampleTimelineJson } from './utils/sampleData';
 import { parseTimelineFiles } from './utils/timelineParser';
 import type { WorkerMessage } from './workers/parseWorker';
 
-type ActiveTab = 'overview' | 'transport' | 'map' | 'trips';
-
-const CUSTOM_NAMES_STORAGE_KEY = 'timeline_atlas_place_names_v1';
-const OSM_NAMES_STORAGE_KEY = 'timeline_atlas_osm_names_v1';
-
-function loadStoredRecord(key: string): Record<string, string> {
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
-  } catch {
-    return {};
-  }
-}
+type ActiveTab = 'overview' | 'areas' | 'map' | 'trips';
 
 export default function App() {
   const [timelineData, setTimelineData] = useState<ParsedTimelineData | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [period, setPeriod] = useState<PeriodFilter>(() => ({
-    mode: 'all',
+    mode: 'year',
     year: new Date().getFullYear(),
     month: 1,
   }));
   const [tripThresholdKm, setTripThresholdKm] = useState<number>(50);
-  const [customNames, setCustomNames] = useState<Record<string, string>>(() =>
-    loadStoredRecord(CUSTOM_NAMES_STORAGE_KEY)
-  );
-  const [osmNames, setOsmNames] = useState<Record<string, string>>(() =>
-    loadStoredRecord(OSM_NAMES_STORAGE_KEY)
-  );
   const [mapFocus, setMapFocus] = useState<MapFocusTarget>(null);
 
   // Parsing state
@@ -81,12 +57,17 @@ export default function App() {
   }, []);
 
   const applyParsedData = useCallback((parsed: ParsedTimelineData) => {
+    // Default to the latest year that has meaningful records ("1年の軌跡" Year-in-Review!)
     const latestYear = parsed.availableYears[0] ?? new Date().getFullYear();
     const latestMonths = parsed.availableMonthsByYear[latestYear] ?? [1];
     const latestMonth = latestMonths[latestMonths.length - 1] ?? 1;
 
     setTimelineData(parsed);
-    setPeriod({ mode: 'all', year: latestYear, month: latestMonth });
+    setPeriod({
+      mode: parsed.availableYears.length > 0 ? 'year' : 'all',
+      year: latestYear,
+      month: latestMonth,
+    });
     setMapFocus(null);
     setActiveTab('overview');
     setError(null);
@@ -100,7 +81,6 @@ export default function App() {
       setIsParsing(true);
       setProgress({ stage: '読み込みを準備しています...', percent: 10 });
 
-      // Parse in a dedicated Web Worker so multi-year JSON files never freeze mobile browsers
       if (typeof Worker !== 'undefined') {
         try {
           workerRef.current?.terminate();
@@ -143,7 +123,6 @@ export default function App() {
         }
       }
 
-      // Main-thread fallback
       try {
         const entries: Array<{ name: string; data: unknown }> = [];
         for (let i = 0; i < files.length; i++) {
@@ -177,77 +156,25 @@ export default function App() {
     applyParsedData(parsed);
   }, [applyParsedData]);
 
-  const handleSavePlaceName = useCallback((placeId: string, name: string) => {
-    setCustomNames((prev) => {
-      const next = { ...prev };
-      if (name) {
-        next[placeId] = name;
-      } else {
-        delete next[placeId];
-      }
-      try {
-        window.localStorage.setItem(CUSTOM_NAMES_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore quota errors
-      }
-      return next;
-    });
-  }, []);
-
   // Memoized global home base & full-dataset trip detection
   const homeBase = useMemo(
     () => (timelineData ? detectHomeBase(timelineData) : null),
     [timelineData]
   );
 
-  const handleLookupSpots = useCallback(
-    async (
-      spots: SpotLookupInput[],
-      allowNominatimFallback = false,
-      onProgress?: (done: number, total: number) => void
-    ): Promise<SpotLookupResult> => {
-      const result = await lookupSpotsViaOverpass(spots, homeBase, {
-        allowNominatimFallback,
-        onProgress,
-      });
-      if (result.foundCount > 0) {
-        setOsmNames((prev) => {
-          const next = { ...prev, ...result.resolved };
-          try {
-            window.localStorage.setItem(OSM_NAMES_STORAGE_KEY, JSON.stringify(next));
-          } catch {
-            // ignore quota errors
-          }
-          return next;
-        });
-      }
-      return result;
-    },
-    [homeBase]
-  );
-
   const allTrips = useMemo(
     () =>
-      timelineData
-        ? detectAllTrips(timelineData, homeBase, tripThresholdKm, customNames, osmNames)
-        : [],
-    [timelineData, homeBase, tripThresholdKm, customNames, osmNames]
+      timelineData ? detectAllTrips(timelineData, homeBase, tripThresholdKm, {}) : [],
+    [timelineData, homeBase, tripThresholdKm]
   );
 
   // Memoized analytics for active period filter
   const analytics = useMemo(
     () =>
       timelineData
-        ? computeTimelineAnalytics(
-            timelineData,
-            period,
-            homeBase,
-            allTrips,
-            customNames,
-            osmNames
-          )
+        ? computeTimelineAnalytics(timelineData, period, homeBase, allTrips, {})
         : null,
-    [timelineData, period, homeBase, allTrips, customNames, osmNames]
+    [timelineData, period, homeBase, allTrips]
   );
 
   const handleDrillDown = useCallback((year: number, month?: number) => {
@@ -256,6 +183,12 @@ export default function App() {
     } else {
       setPeriod((prev) => ({ ...prev, mode: 'year', year }));
     }
+  }, []);
+
+  const handleFocusMunicipalityOnMap = useCallback((municipality: MunicipalityStat) => {
+    setMapFocus({ kind: 'municipality', municipality });
+    setActiveTab('map');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
   const handleViewTripOnMap = useCallback((trip: DetectedTrip) => {
@@ -276,11 +209,16 @@ export default function App() {
     setError(null);
   }, []);
 
-  const navItems: Array<{ id: ActiveTab; label: string; icon: typeof BarChart3 }> = [
-    { id: 'overview', label: 'サマリー', icon: BarChart3 },
-    { id: 'transport', label: '移動分析', icon: Activity },
-    { id: 'map', label: '滞在マップ', icon: MapIcon },
-    { id: 'trips', label: '旅行一覧', icon: Luggage },
+  const switchTab = useCallback((nextTab: ActiveTab) => {
+    setActiveTab(nextTab);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
+  const navItems: Array<{ id: ActiveTab; label: string; icon: typeof Sparkles }> = [
+    { id: 'overview', label: '1年の軌跡', icon: Sparkles },
+    { id: 'areas', label: '滞在エリア', icon: Building2 },
+    { id: 'map', label: 'マップ', icon: MapIcon },
+    { id: 'trips', label: '旅行・移動', icon: Luggage },
   ];
 
   return (
@@ -296,7 +234,7 @@ export default function App() {
               <span className="brand-subtitle">
                 {timelineData
                   ? timelineData.sourceFiles.join(', ')
-                  : 'Googleマップ タイムライン ローカル分析'}
+                  : '1年の軌跡 — Googleマップ タイムライン分析'}
               </span>
             </div>
           </div>
@@ -311,7 +249,7 @@ export default function App() {
                     id={`nav-desktop-${item.id}`}
                     type="button"
                     className={`desktop-nav-btn ${activeTab === item.id ? 'active' : ''}`}
-                    onClick={() => setActiveTab(item.id)}
+                    onClick={() => switchTab(item.id)}
                   >
                     <Icon size={16} aria-hidden="true" />
                     {item.label}
@@ -324,7 +262,7 @@ export default function App() {
           <div className="header-actions">
             <span
               className="privacy-chip"
-              title="JSONデータはブラウザ内のみで解析され、外部サーバには送信されません"
+              title="JSONデータはブラウザ内のみで解析され、外部サーバには一切送信されません"
             >
               <ShieldCheck size={14} aria-hidden="true" />
               <span>完全ローカル</span>
@@ -375,27 +313,25 @@ export default function App() {
             {activeTab === 'overview' && (
               <OverviewTab
                 analytics={analytics}
-                periodMode={period.mode}
+                period={period}
                 onDrillDown={handleDrillDown}
-                onOpenTab={(t) => setActiveTab(t)}
+                onOpenTab={(t) => switchTab(t)}
+                onFocusMunicipalityOnMap={handleFocusMunicipalityOnMap}
               />
             )}
 
-            {activeTab === 'transport' && (
-              <TransportTab
+            {activeTab === 'areas' && (
+              <AreasTab
                 analytics={analytics}
-                onFocusActivityOnMap={handleFocusActivityOnMap}
+                onFocusMunicipalityOnMap={handleFocusMunicipalityOnMap}
               />
             )}
 
             {activeTab === 'map' && (
-              <MapTab
+              <ModernMapView
                 analytics={analytics}
-                tripThresholdKm={tripThresholdKm}
                 focusTarget={mapFocus}
                 onClearFocus={() => setMapFocus(null)}
-                onSavePlaceName={handleSavePlaceName}
-                onLookupSpots={handleLookupSpots}
               />
             )}
 
@@ -405,7 +341,7 @@ export default function App() {
                 tripThresholdKm={tripThresholdKm}
                 onChangeThresholdKm={setTripThresholdKm}
                 onViewTripOnMap={handleViewTripOnMap}
-                onLookupSpots={handleLookupSpots}
+                onFocusActivityOnMap={handleFocusActivityOnMap}
               />
             )}
           </>
@@ -422,7 +358,7 @@ export default function App() {
                 id={`nav-mobile-${item.id}`}
                 type="button"
                 className={`bottom-nav-btn ${activeTab === item.id ? 'active' : ''}`}
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => switchTab(item.id)}
               >
                 <Icon size={20} aria-hidden="true" />
                 <span>{item.label}</span>

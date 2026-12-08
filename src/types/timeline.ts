@@ -212,6 +212,44 @@ export interface DetectedTrip {
   fromMemoryHint: boolean;
 }
 
+export interface MunicipalityStat {
+  code: string;
+  prefecture: string;
+  municipality: string;
+  fullLabel: string; // e.g. "神奈川県 川崎市" / "東京都 渋谷区"
+  country: string;
+  isDomestic: boolean;
+  totalDurationMin: number;
+  visitCount: number;
+  visitDays: number;
+  outingDurationMin: number; // excludes HOME & WORK visits
+  outingVisitCount: number;
+  outingVisitDays: number;
+  hasHome: boolean;
+  hasWork: boolean;
+  firstVisitDate: string;
+  lastVisitDate: string;
+  center: LatLng;
+  distanceFromHomeKm: number | null;
+}
+
+export interface PrefectureStat {
+  prefecture: string;
+  country: string;
+  isDomestic: boolean;
+  totalDurationMin: number;
+  outingDurationMin: number;
+  visitCount: number;
+  outingVisitCount: number;
+  visitDays: number;
+  outingVisitDays: number;
+  municipalityCount: number;
+  municipalities: MunicipalityStat[];
+  firstVisitDate: string;
+  lastVisitDate: string;
+  center: LatLng;
+}
+
 export interface TimelineAnalytics {
   visits: VisitRecord[];
   activities: ActivityRecord[];
@@ -224,6 +262,8 @@ export interface TimelineAnalytics {
   transportStats: TransportModeStat[];
   timeSeries: TimeSeriesBucket[];
   places: AggregatedPlace[];
+  municipalities: MunicipalityStat[];
+  prefectures: PrefectureStat[];
   homeBase: (LatLng & { areaLabel: string; source: string }) | null;
   trips: DetectedTrip[];
   visitedPrefectures: string[];
