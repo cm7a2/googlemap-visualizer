@@ -4,13 +4,15 @@ import {
   type LatLng,
   type PathPoint,
   type TransportMode,
+  type TripMunicipalitySummary,
 } from '../types/timeline';
 import type { HomeBaseInfo } from './analytics';
+import { formatDateRangeJP } from './format';
 import { haversineKm } from './geo';
 import { lookupMunicipality } from './municipalityLookup';
 
 export interface TrackLeg {
-  coords: [number, number][]; // [lng, lat]
+  coords: [number, number][]; // smoothed [lng, lat] vertices
   cumLengths: number[]; // cumulative km inside this leg
   legLengthKm: number;
   startCumKm: number;
@@ -19,26 +21,65 @@ export interface TrackLeg {
   endMs: number;
   mode: TransportMode;
   color: string;
+  glowColor: string;
   isFlight: boolean;
+  outingTitle: string;
 }
 
 export interface TrackStop {
   code: string;
   fullLabel: string;
+  shortLabel: string;
   durationMin: number;
   visitCount: number;
   center: LatLng;
+  isDomestic: boolean;
   reachProgress: number; // 0..1 along the track
 }
 
 export interface AnimatedOutingTrack {
-  tripId: string;
+  trackId: string;
+  title: string;
+  subtitle: string;
+  isPeriodTrack: boolean;
+  outingCount: number;
   legs: TrackLeg[];
   stops: TrackStop[];
+  municipalities: TripMunicipalitySummary[];
   totalLengthKm: number;
   bounds: [[number, number], [number, number]]; // [[minLng, minLat], [maxLng, maxLat]]
   startMs: number;
   endMs: number;
+}
+
+export interface CinemaStopState {
+  code: string;
+  fullLabel: string;
+  shortLabel: string;
+  center: LatLng;
+  isDomestic: boolean;
+  reached: boolean;
+  rippleProgress: number; // 0..1 right after arrival, >1 once settled
+}
+
+export interface CinemaFrameSample {
+  completedLegs: Array<{
+    coords: [number, number][];
+    color: string;
+    glowColor: string;
+    isFlight: boolean;
+  }>;
+  tailCoords: [number, number][];
+  headPoint: [number, number];
+  headColor: string;
+  headGlowColor: string;
+  currentTimeMs: number;
+  traveledKm: number;
+  progress: number;
+  currentMode: TransportMode;
+  currentAreaLabel: string;
+  activeOutingTitle: string;
+  stopStates: CinemaStopState[];
 }
 
 export interface TrackSample {
@@ -52,11 +93,28 @@ export interface TrackSample {
   reachedStopCodes: Set<string>;
 }
 
+function getCinemaColors(mode: TransportMode): { core: string; glow: string } {
+  switch (mode) {
+    case 'flight':
+      return { core: '#7dd3fc', glow: '#38bdf8' };
+    case 'train':
+      return { core: '#60a5fa', glow: '#3b82f6' };
+    case 'car':
+      return { core: '#fcd34d', glow: '#f59e0b' };
+    case 'ferry':
+      return { core: '#67e8f9', glow: '#06b6d4' };
+    case 'bus':
+      return { core: '#c4b5fd', glow: '#8b5cf6' };
+    default:
+      return { core: '#5eead4', glow: '#14b8a6' };
+  }
+}
+
 /**
  * Generates a smooth curved quadratic Bezier arc between two coordinates
  * (used for flights and long-distance air/sea crossings).
  */
-export function buildCurvedArc(start: LatLng, end: LatLng, steps = 36): [number, number][] {
+export function buildCurvedArc(start: LatLng, end: LatLng, steps = 48): [number, number][] {
   const dx = end.lng - start.lng;
   const dy = end.lat - start.lat;
   const dist = Math.hypot(dx, dy);
@@ -134,40 +192,119 @@ export function buildDistanceCircleGeoJson(
   };
 }
 
-function subdivideLine(start: LatLng, end: LatLng, maxStepKm = 8): [number, number][] {
-  const km = haversineKm(start, end);
-  const steps = Math.max(2, Math.min(32, Math.ceil(km / maxStepKm)));
-  const coords: [number, number][] = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    coords.push([
-      start.lng + (end.lng - start.lng) * t,
-      start.lat + (end.lat - start.lat) * t,
-    ]);
-  }
-  return coords;
-}
-
-function dedupeCoords(coords: [number, number][]): [number, number][] {
+function dedupeCoords(coords: [number, number][], minGapDeg = 0.0008): [number, number][] {
   const out: [number, number][] = [];
   for (const pt of coords) {
     const prev = out[out.length - 1];
-    if (!prev || Math.abs(prev[0] - pt[0]) > 1e-5 || Math.abs(prev[1] - pt[1]) > 1e-5) {
+    if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) >= minGapDeg) {
       out.push(pt);
+    }
+  }
+  if (coords.length >= 2) {
+    const last = coords[coords.length - 1];
+    const tail = out[out.length - 1];
+    if (tail && Math.hypot(last[0] - tail[0], last[1] - tail[1]) > 1e-6) {
+      out.push(last);
     }
   }
   return out;
 }
 
 /**
- * Builds a continuous, chronological route track for a selected outing
- * so MapLibre GL can animate the travel trajectory smoothly at 60fps.
+ * Applies centripetal Catmull-Rom spline smoothing to remove jerky GPS corners
+ * and produce a fluid, cinema-grade path.
  */
-export function buildOutingRouteTrack(
+export function smoothPolylineCatmullRom(
+  input: [number, number][],
+  subdivisionsPerSeg = 8
+): [number, number][] {
+  const pts = dedupeCoords(input, 0.001);
+  if (pts.length <= 2) {
+    if (pts.length < 2) return pts;
+    // Subdivide straight segment slightly with gentle curve feel for ultra-smooth sampling
+    const out: [number, number][] = [];
+    const steps = Math.max(8, subdivisionsPerSeg);
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      out.push([
+        pts[0][0] + (pts[1][0] - pts[0][0]) * t,
+        pts[0][1] + (pts[1][1] - pts[0][1]) * t,
+      ]);
+    }
+    return out;
+  }
+
+  // Cap control points if huge GPS path to keep smoothing crisp and fast
+  let ctrl = pts;
+  if (ctrl.length > 60) {
+    const step = (ctrl.length - 1) / 59;
+    const sampled: [number, number][] = [];
+    for (let i = 0; i < 60; i++) {
+      sampled.push(ctrl[Math.min(ctrl.length - 1, Math.round(i * step))]);
+    }
+    ctrl = sampled;
+  }
+
+  const out: [number, number][] = [ctrl[0]];
+  const alpha = 0.5; // centripetal Catmull-Rom prevents overshoots/loops
+
+  for (let i = 0; i < ctrl.length - 1; i++) {
+    const p0 = ctrl[Math.max(0, i - 1)];
+    const p1 = ctrl[i];
+    const p2 = ctrl[i + 1];
+    const p3 = ctrl[Math.min(ctrl.length - 1, i + 2)];
+
+    const d01 = Math.max(1e-5, Math.hypot(p1[0] - p0[0], p1[1] - p0[1]));
+    const d12 = Math.max(1e-5, Math.hypot(p2[0] - p1[0], p2[1] - p1[1]));
+    const d23 = Math.max(1e-5, Math.hypot(p3[0] - p2[0], p3[1] - p2[1]));
+
+    const t0 = 0;
+    const t1 = t0 + Math.pow(d01, alpha);
+    const t2 = t1 + Math.pow(d12, alpha);
+    const t3 = t2 + Math.pow(d23, alpha);
+
+    for (let s = 1; s <= subdivisionsPerSeg; s++) {
+      const t = t1 + ((t2 - t1) * s) / subdivisionsPerSeg;
+      const lerpPt = (
+        a: [number, number],
+        b: [number, number],
+        ta: number,
+        tb: number
+      ): [number, number] => {
+        const denom = Math.max(1e-6, tb - ta);
+        const w1 = (tb - t) / denom;
+        const w2 = (t - ta) / denom;
+        return [a[0] * w1 + b[0] * w2, a[1] * w1 + b[1] * w2];
+      };
+
+      const a1 = lerpPt(p0, p1, t0, t1);
+      const a2 = lerpPt(p1, p2, t1, t2);
+      const a3 = lerpPt(p2, p3, t2, t3);
+      const b1 = lerpPt(a1, a2, t0, t2);
+      const b2 = lerpPt(a2, a3, t1, t3);
+      const c = lerpPt(b1, b2, t1, t2);
+      out.push(c);
+    }
+  }
+
+  return out;
+}
+
+interface RawLeg {
+  coords: [number, number][];
+  startMs: number;
+  endMs: number;
+  mode: TransportMode;
+  outingTitle: string;
+}
+
+/**
+ * Extracts smoothed chronological raw legs for a single outing.
+ */
+function extractRawLegsForTrip(
   trip: DetectedTrip,
   homeBase: HomeBaseInfo | null
-): AnimatedOutingTrack {
-  // Collect all raw GPS path points sorted chronologically for splicing into ground activities
+): RawLeg[] {
   const allPathPoints: PathPoint[] = [];
   for (const seg of trip.paths) {
     for (const pt of seg.points) {
@@ -176,61 +313,55 @@ export function buildOutingRouteTrack(
   }
   allPathPoints.sort((a, b) => a.timeMs - b.timeMs);
 
-  interface RawLeg {
-    coords: [number, number][];
-    startMs: number;
-    endMs: number;
-    mode: TransportMode;
-  }
-
   const rawLegs: RawLeg[] = [];
   const sortedActs = [...trip.activities].sort((a, b) => a.startMs - b.startMs);
 
   for (const act of sortedActs) {
     if (!act.start || !act.end) continue;
     const directKm = haversineKm(act.start, act.end);
-    // Skip negligible stationary jitter
-    if (directKm < 0.25 && (!act.waypoints || act.waypoints.length < 2)) continue;
+    if (directKm < 0.3 && (!act.waypoints || act.waypoints.length < 2)) continue;
 
     let coords: [number, number][];
     if (act.mode === 'flight') {
-      coords = buildCurvedArc(act.start, act.end, 44);
+      coords = buildCurvedArc(act.start, act.end, 52);
     } else if (act.waypoints && act.waypoints.length >= 2) {
-      coords = [
+      coords = smoothPolylineCatmullRom([
         [act.start.lng, act.start.lat],
         ...act.waypoints.map((w): [number, number] => [w.lng, w.lat]),
         [act.end.lng, act.end.lat],
-      ];
+      ]);
     } else {
-      // Splice real timelinePath GPS points if recorded during this activity window
       const matching = allPathPoints.filter(
         (p) => p.timeMs >= act.startMs - 5 * 60_000 && p.timeMs <= act.endMs + 5 * 60_000
       );
       if (matching.length >= 2) {
-        coords = [
+        coords = smoothPolylineCatmullRom([
           [act.start.lng, act.start.lat],
           ...matching.map((p): [number, number] => [p.lng, p.lat]),
           [act.end.lng, act.end.lat],
-        ];
+        ]);
       } else if (directKm > 350 && act.mode === 'other') {
-        coords = buildCurvedArc(act.start, act.end, 36);
+        coords = buildCurvedArc(act.start, act.end, 44);
       } else {
-        coords = subdivideLine(act.start, act.end, 12);
+        coords = smoothPolylineCatmullRom([
+          [act.start.lng, act.start.lat],
+          [act.end.lng, act.end.lat],
+        ]);
       }
     }
 
-    const clean = dedupeCoords(coords);
-    if (clean.length >= 2) {
+    if (coords.length >= 2) {
       rawLegs.push({
-        coords: clean,
+        coords,
         startMs: act.startMs,
         endMs: Math.max(act.endMs, act.startMs + 60_000),
         mode: act.mode,
+        outingTitle: trip.title,
       });
     }
   }
 
-  // Fallback for visits-only JSON exports (no activity segments recorded)
+  // Fallback for visits-only exports
   if (rawLegs.length === 0) {
     const sortedVisits = [...trip.visits].sort((a, b) => a.startMs - b.startMs);
     const seq: Array<{ lat: number; lng: number; timeMs: number }> = [];
@@ -248,28 +379,37 @@ export function buildOutingRouteTrack(
       const a = seq[i];
       const b = seq[i + 1];
       const km = haversineKm(a, b);
-      if (km < 0.25) continue;
+      if (km < 0.3) continue;
       const isFlight = km > 450;
       rawLegs.push({
-        coords: isFlight ? buildCurvedArc(a, b, 40) : subdivideLine(a, b, 12),
+        coords: isFlight
+          ? buildCurvedArc(a, b, 48)
+          : smoothPolylineCatmullRom([
+              [a.lng, a.lat],
+              [b.lng, b.lat],
+            ]),
         startMs: a.timeMs,
         endMs: Math.max(b.timeMs, a.timeMs + 60_000),
         mode: isFlight ? 'flight' : 'car',
+        outingTitle: trip.title,
       });
     }
   } else if (homeBase) {
-    // Gently connect homeBase -> first leg start (and last leg end -> homeBase) if not already starting/ending near home
     const firstPt = rawLegs[0].coords[0];
     const distStart = haversineKm(homeBase, { lat: firstPt[1], lng: firstPt[0] });
     if (distStart >= 2 && distStart <= 800) {
       const isFlight = distStart > 450;
       rawLegs.unshift({
         coords: isFlight
-          ? buildCurvedArc(homeBase, { lat: firstPt[1], lng: firstPt[0] }, 36)
-          : subdivideLine(homeBase, { lat: firstPt[1], lng: firstPt[0] }, 10),
+          ? buildCurvedArc(homeBase, { lat: firstPt[1], lng: firstPt[0] }, 44)
+          : smoothPolylineCatmullRom([
+              [homeBase.lng, homeBase.lat],
+              [firstPt[0], firstPt[1]],
+            ]),
         startMs: rawLegs[0].startMs - 30 * 60_000,
         endMs: rawLegs[0].startMs,
         mode: isFlight ? 'flight' : 'train',
+        outingTitle: trip.title,
       });
     }
 
@@ -280,16 +420,20 @@ export function buildOutingRouteTrack(
       const isFlight = distEnd > 450;
       rawLegs.push({
         coords: isFlight
-          ? buildCurvedArc({ lat: lastPt[1], lng: lastPt[0] }, homeBase, 36)
-          : subdivideLine({ lat: lastPt[1], lng: lastPt[0] }, homeBase, 10),
+          ? buildCurvedArc({ lat: lastPt[1], lng: lastPt[0] }, homeBase, 44)
+          : smoothPolylineCatmullRom([
+              [lastPt[0], lastPt[1]],
+              [homeBase.lng, homeBase.lat],
+            ]),
         startMs: lastLeg.endMs,
         endMs: lastLeg.endMs + 30 * 60_000,
         mode: isFlight ? 'flight' : 'train',
+        outingTitle: trip.title,
       });
     }
   }
 
-  // Stitch small gaps between consecutive legs so the moving marker glides continuously
+  // Smoothly stitch gaps between legs so the light orb never jumps abruptly
   const stitched: RawLeg[] = [];
   for (const leg of rawLegs) {
     const prev = stitched[stitched.length - 1];
@@ -300,30 +444,26 @@ export function buildOutingRouteTrack(
         { lat: prevEnd[1], lng: prevEnd[0] },
         { lat: nextStart[1], lng: nextStart[0] }
       );
-      if (gapKm >= 1.5) {
+      if (gapKm >= 1.2) {
         const isFlight = gapKm > 450;
         stitched.push({
           coords: isFlight
             ? buildCurvedArc(
                 { lat: prevEnd[1], lng: prevEnd[0] },
                 { lat: nextStart[1], lng: nextStart[0] },
-                36
+                44
               )
-            : subdivideLine(
-                { lat: prevEnd[1], lng: prevEnd[0] },
-                { lat: nextStart[1], lng: nextStart[0] },
-                12
-              ),
+            : smoothPolylineCatmullRom([prevEnd, nextStart]),
           startMs: prev.endMs,
           endMs: Math.max(leg.startMs, prev.endMs + 60_000),
           mode: isFlight ? 'flight' : leg.mode,
+          outingTitle: trip.title,
         });
       }
     }
     stitched.push(leg);
   }
 
-  // Final safety fallback if everything was stationary
   if (stitched.length === 0) {
     const c = trip.center;
     stitched.push({
@@ -334,27 +474,47 @@ export function buildOutingRouteTrack(
       startMs: trip.startMs,
       endMs: trip.endMs,
       mode: 'other',
+      outingTitle: trip.title,
     });
   }
 
-  // Compute cumulative geometric lengths & geographic bounds
+  return stitched;
+}
+
+function finalizeTrack(
+  trackId: string,
+  title: string,
+  subtitle: string,
+  isPeriodTrack: boolean,
+  outingCount: number,
+  rawLegs: RawLeg[],
+  municipalities: TripMunicipalitySummary[],
+  homeBase: HomeBaseInfo | null
+): AnimatedOutingTrack {
   let totalLengthKm = 0;
   let minLng = Infinity;
   let maxLng = -Infinity;
   let minLat = Infinity;
   let maxLat = -Infinity;
 
+  const extendBounds = (lng: number, lat: number) => {
+    if (lng < minLng) minLng = lng;
+    if (lng > maxLng) maxLng = lng;
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+  };
+
+  if (homeBase) {
+    extendBounds(homeBase.lng, homeBase.lat);
+  }
+
   const legs: TrackLeg[] = [];
-  for (const raw of stitched) {
+  for (const raw of rawLegs) {
     const cumLengths: number[] = [0];
     let legLen = 0;
     for (let i = 0; i < raw.coords.length; i++) {
       const [lng, lat] = raw.coords[i];
-      if (lng < minLng) minLng = lng;
-      if (lng > maxLng) maxLng = lng;
-      if (lat < minLat) minLat = lat;
-      if (lat > maxLat) maxLat = lat;
-
+      extendBounds(lng, lat);
       if (i > 0) {
         const [pLng, pLat] = raw.coords[i - 1];
         legLen += Math.max(0.05, haversineKm({ lat: pLat, lng: pLng }, { lat, lng }));
@@ -364,7 +524,7 @@ export function buildOutingRouteTrack(
 
     const startCumKm = totalLengthKm;
     totalLengthKm += legLen;
-    const meta = TRANSPORT_META[raw.mode];
+    const palette = getCinemaColors(raw.mode);
 
     legs.push({
       coords: raw.coords,
@@ -375,17 +535,15 @@ export function buildOutingRouteTrack(
       startMs: raw.startMs,
       endMs: raw.endMs,
       mode: raw.mode,
-      color: meta.color,
+      color: palette.core,
+      glowColor: palette.glow,
       isFlight: raw.mode === 'flight',
+      outingTitle: raw.outingTitle,
     });
   }
 
-  // Include all visited municipality centers in bounds and compute their arrival progress along the track
-  const stops: TrackStop[] = trip.municipalities.map((m) => {
-    if (m.center.lng < minLng) minLng = m.center.lng;
-    if (m.center.lng > maxLng) maxLng = m.center.lng;
-    if (m.center.lat < minLat) minLat = m.center.lat;
-    if (m.center.lat > maxLat) maxLat = m.center.lat;
+  const stops: TrackStop[] = municipalities.map((m) => {
+    extendBounds(m.center.lng, m.center.lat);
 
     let bestDist = Infinity;
     let bestCumKm = totalLengthKm * 0.5;
@@ -403,17 +561,24 @@ export function buildOutingRouteTrack(
     return {
       code: m.code,
       fullLabel: m.fullLabel,
+      shortLabel: m.municipality,
       durationMin: m.durationMin,
       visitCount: m.visitCount,
       center: m.center,
+      isDomestic: m.isDomestic,
       reachProgress: totalLengthKm > 0 ? Math.min(1, Math.max(0, bestCumKm / totalLengthKm)) : 0.5,
     };
   });
 
   return {
-    tripId: trip.id,
+    trackId,
+    title,
+    subtitle,
+    isPeriodTrack,
+    outingCount,
     legs,
     stops,
+    municipalities,
     totalLengthKm,
     bounds: [
       [minLng, minLat],
@@ -425,7 +590,79 @@ export function buildOutingRouteTrack(
 }
 
 /**
- * Returns the full track as a GeoJSON FeatureCollection for the subtle background preview line.
+ * Builds a smooth, spline-interpolated route track for a single selected outing.
+ */
+export function buildOutingRouteTrack(
+  trip: DetectedTrip,
+  homeBase: HomeBaseInfo | null
+): AnimatedOutingTrack {
+  const rawLegs = extractRawLegsForTrip(trip, homeBase);
+  return finalizeTrack(
+    trip.id,
+    trip.title,
+    formatDateRangeJP(trip.startDate, trip.endDate),
+    false,
+    1,
+    rawLegs,
+    trip.municipalities,
+    homeBase
+  );
+}
+
+/**
+ * Builds a single continuous chronological trajectory across ALL outings in a year / month / full period!
+ */
+export function buildPeriodOutingTrack(
+  trips: DetectedTrip[],
+  homeBase: HomeBaseInfo | null,
+  periodTitle: string
+): AnimatedOutingTrack | null {
+  if (trips.length === 0) return null;
+
+  // Sort chronologically (oldest -> newest) so the year unfolds Jan -> Dec
+  const chronological = [...trips].sort((a, b) => a.startMs - b.startMs);
+  const allRawLegs: RawLeg[] = [];
+  const muniMap = new Map<string, TripMunicipalitySummary>();
+
+  for (const trip of chronological) {
+    const tripLegs = extractRawLegsForTrip(trip, homeBase);
+    for (const leg of tripLegs) {
+      allRawLegs.push(leg);
+    }
+
+    for (const m of trip.municipalities) {
+      const existing = muniMap.get(m.code);
+      if (existing) {
+        existing.durationMin += m.durationMin;
+        existing.visitCount += m.visitCount;
+      } else {
+        muniMap.set(m.code, { ...m });
+      }
+    }
+  }
+
+  if (allRawLegs.length === 0) return null;
+
+  const first = chronological[0];
+  const last = chronological[chronological.length - 1];
+  const municipalities = Array.from(muniMap.values()).sort(
+    (a, b) => b.durationMin - a.durationMin
+  );
+
+  return finalizeTrack(
+    `period-${first.startDate}-${last.endDate}-${chronological.length}`,
+    periodTitle,
+    `${formatDateRangeJP(first.startDate, last.endDate)} · おでかけ ${chronological.length}回`,
+    true,
+    chronological.length,
+    allRawLegs,
+    municipalities,
+    homeBase
+  );
+}
+
+/**
+ * Returns the full track as a GeoJSON FeatureCollection for reference/preview.
  */
 export function buildFullTrackGeoJson(track: AnimatedOutingTrack): GeoJSON.FeatureCollection {
   return {
@@ -434,7 +671,7 @@ export function buildFullTrackGeoJson(track: AnimatedOutingTrack): GeoJSON.Featu
       type: 'Feature',
       properties: {
         mode: leg.mode,
-        color: leg.color,
+        color: TRANSPORT_META[leg.mode].color,
         isFlight: leg.isFlight,
       },
       geometry: {
@@ -446,38 +683,53 @@ export function buildFullTrackGeoJson(track: AnimatedOutingTrack): GeoJSON.Featu
 }
 
 /**
- * Samples the animated outing track at normalized progress t ∈ [0, 1].
- * Fast enough to execute cleanly inside requestAnimationFrame at 60fps.
+ * High-speed 60fps cinema frame sampler returning smoothed completed segments,
+ * a luminous comet tail trailing behind the head orb, live timestamp, distance, and stop ripples.
  */
-export function sampleTrackAtProgress(
+export function sampleCinemaFrame(
   track: AnimatedOutingTrack,
   rawProgress: number
-): TrackSample {
+): CinemaFrameSample {
   const progress = Math.max(0, Math.min(1, rawProgress));
   const targetKm = track.totalLengthKm * progress;
 
-  const features: GeoJSON.Feature[] = [];
+  const completedLegs: CinemaFrameSample['completedLegs'] = [];
   let headPoint: [number, number] = track.legs[0].coords[0];
+  let headColor = track.legs[0].color;
+  let headGlowColor = track.legs[0].glowColor;
   let currentTimeMs = track.startMs;
   let currentMode: TransportMode = track.legs[0].mode;
+  let activeOutingTitle = track.legs[0].outingTitle;
+
+  // Tail window: most recent 10% of distance (minimum 4km, max 240km) for a blazing comet streak
+  const tailSpanKm = Math.max(4, Math.min(240, track.totalLengthKm * 0.11));
+  const tailStartKm = Math.max(0, targetKm - tailSpanKm);
+  const tailCoords: [number, number][] = [];
 
   for (const leg of track.legs) {
     if (targetKm >= leg.endCumKm) {
-      features.push({
-        type: 'Feature',
-        properties: {
-          mode: leg.mode,
-          color: leg.color,
-          isFlight: leg.isFlight,
-        },
-        geometry: {
-          type: 'LineString',
-          coordinates: leg.coords,
-        },
+      completedLegs.push({
+        coords: leg.coords,
+        color: leg.color,
+        glowColor: leg.glowColor,
+        isFlight: leg.isFlight,
       });
       headPoint = leg.coords[leg.coords.length - 1];
+      headColor = leg.color;
+      headGlowColor = leg.glowColor;
       currentTimeMs = leg.endMs;
       currentMode = leg.mode;
+      activeOutingTitle = leg.outingTitle;
+
+      // Collect points overlapping the comet tail window
+      if (leg.endCumKm >= tailStartKm) {
+        for (let i = 0; i < leg.coords.length; i++) {
+          const kmAtPt = leg.startCumKm + leg.cumLengths[i];
+          if (kmAtPt >= tailStartKm) {
+            tailCoords.push(leg.coords[i]);
+          }
+        }
+      }
       continue;
     }
 
@@ -489,9 +741,21 @@ export function sampleTrackAtProgress(
       for (let i = 1; i < leg.coords.length; i++) {
         const segStart = leg.cumLengths[i - 1];
         const segEnd = leg.cumLengths[i];
+        const absStart = leg.startCumKm + segStart;
+        const absEnd = leg.startCumKm + segEnd;
+
         if (localTarget >= segEnd) {
           partialCoords.push(leg.coords[i]);
           interpolated = leg.coords[i];
+          if (absEnd >= tailStartKm) {
+            if (tailCoords.length === 0 && absStart < tailStartKm) {
+              const tailFrac = Math.max(0, Math.min(1, (tailStartKm - absStart) / Math.max(1e-6, absEnd - absStart)));
+              const [x0, y0] = leg.coords[i - 1];
+              const [x1, y1] = leg.coords[i];
+              tailCoords.push([x0 + (x1 - x0) * tailFrac, y0 + (y1 - y0) * tailFrac]);
+            }
+            tailCoords.push(leg.coords[i]);
+          }
         } else {
           const span = Math.max(segEnd - segStart, 1e-6);
           const frac = Math.max(0, Math.min(1, (localTarget - segStart) / span));
@@ -499,55 +763,99 @@ export function sampleTrackAtProgress(
           const [x1, y1] = leg.coords[i];
           interpolated = [x0 + (x1 - x0) * frac, y0 + (y1 - y0) * frac];
           partialCoords.push(interpolated);
+
+          if (tailCoords.length === 0 && tailStartKm >= absStart && tailStartKm <= targetKm) {
+            const tailFrac = Math.max(0, Math.min(1, (tailStartKm - absStart) / span));
+            tailCoords.push([x0 + (x1 - x0) * tailFrac, y0 + (y1 - y0) * tailFrac]);
+          }
+          tailCoords.push(interpolated);
           break;
         }
       }
 
       if (partialCoords.length >= 2) {
-        features.push({
-          type: 'Feature',
-          properties: {
-            mode: leg.mode,
-            color: leg.color,
-            isFlight: leg.isFlight,
-          },
-          geometry: {
-            type: 'LineString',
-            coordinates: partialCoords,
-          },
+        completedLegs.push({
+          coords: partialCoords,
+          color: leg.color,
+          glowColor: leg.glowColor,
+          isFlight: leg.isFlight,
         });
       }
 
       headPoint = interpolated;
+      headColor = leg.color;
+      headGlowColor = leg.glowColor;
       const legFrac = leg.legLengthKm > 0 ? localTarget / leg.legLengthKm : 0;
       currentTimeMs = leg.startMs + (leg.endMs - leg.startMs) * legFrac;
       currentMode = leg.mode;
+      activeOutingTitle = leg.outingTitle;
       break;
     }
 
-    // Before this leg starts
     break;
   }
 
   const area = lookupMunicipality(headPoint[1], headPoint[0]);
-  const reachedStopCodes = new Set<string>();
-  for (const stop of track.stops) {
-    if (progress >= Math.max(0.02, stop.reachProgress - 0.015)) {
-      reachedStopCodes.add(stop.code);
-    }
-  }
+  const rippleDuration = 0.085;
+  const stopStates: CinemaStopState[] = track.stops.map((stop) => {
+    const triggerAt = Math.max(0.01, stop.reachProgress - 0.012);
+    const reached = progress >= triggerAt;
+    const rippleProgress = reached
+      ? Math.min(1.5, Math.max(0, (progress - triggerAt) / rippleDuration))
+      : -1;
+    return {
+      code: stop.code,
+      fullLabel: stop.fullLabel,
+      shortLabel: stop.shortLabel,
+      center: stop.center,
+      isDomestic: stop.isDomestic,
+      reached,
+      rippleProgress,
+    };
+  });
 
   return {
-    completedRoutes: {
-      type: 'FeatureCollection',
-      features,
-    },
+    completedLegs,
+    tailCoords,
     headPoint,
+    headColor,
+    headGlowColor,
     currentTimeMs,
     traveledKm: targetKm,
     progress,
     currentMode,
     currentAreaLabel: area.fullLabel,
+    activeOutingTitle,
+    stopStates,
+  };
+}
+
+/**
+ * GeoJSON convenience wrapper over sampleCinemaFrame (used by tests and GeoJSON consumers).
+ */
+export function sampleTrackAtProgress(
+  track: AnimatedOutingTrack,
+  rawProgress: number
+): TrackSample {
+  const frame = sampleCinemaFrame(track, rawProgress);
+  const reachedStopCodes = new Set<string>(
+    frame.stopStates.filter((s) => s.reached).map((s) => s.code)
+  );
+  return {
+    completedRoutes: {
+      type: 'FeatureCollection',
+      features: frame.completedLegs.map((leg) => ({
+        type: 'Feature',
+        properties: { color: leg.color, isFlight: leg.isFlight },
+        geometry: { type: 'LineString', coordinates: leg.coords },
+      })),
+    },
+    headPoint: frame.headPoint,
+    currentTimeMs: frame.currentTimeMs,
+    traveledKm: frame.traveledKm,
+    progress: frame.progress,
+    currentMode: frame.currentMode,
+    currentAreaLabel: frame.currentAreaLabel,
     reachedStopCodes,
   };
 }

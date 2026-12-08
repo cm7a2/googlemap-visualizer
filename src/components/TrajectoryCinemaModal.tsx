@@ -1,0 +1,742 @@
+import {
+  CheckCircle2,
+  Download,
+  Layers,
+  Loader2,
+  Moon,
+  Pause,
+  Play,
+  RotateCcw,
+  Sun,
+  X,
+} from 'lucide-react';
+import * as maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { HomeBaseInfo } from '../utils/analytics';
+import {
+  drawGlowingTrajectory,
+  formatCinemaDateParts,
+  formatCinemaDistanceKm,
+} from '../utils/cinemaCanvasRenderer';
+import {
+  buildVisitedMunicipalitiesGeoJson,
+  getAllJapanMunicipalitiesGeoJson,
+} from '../utils/municipalityLookup';
+import {
+  sampleCinemaFrame,
+  type AnimatedOutingTrack,
+} from '../utils/routeAnimation';
+import {
+  VIDEO_ASPECT_PRESETS,
+  exportTrajectoryVideo,
+  type VideoAspectId,
+} from '../utils/videoExporter';
+
+maplibregl.setWorkerUrl(maplibreWorkerUrl);
+
+type MapTheme = 'dark' | 'light' | 'detail';
+type PlaybackSpeed = 0.5 | 1 | 2;
+
+interface TrajectoryCinemaModalProps {
+  track: AnimatedOutingTrack;
+  homeBase: HomeBaseInfo | null;
+  onClose: () => void;
+}
+
+function buildCinemaBaseStyle(theme: MapTheme): maplibregl.StyleSpecification {
+  const isDark = theme === 'dark';
+  const isLight = theme === 'light';
+
+  const layers: maplibregl.LayerSpecification[] = [
+    {
+      id: 'bg-ocean',
+      type: 'background',
+      paint: {
+        'background-color': isDark ? '#070d18' : '#e8eef3',
+      },
+    },
+    {
+      id: 'osm-tiles',
+      type: 'raster',
+      source: 'osm-raster',
+      paint: isDark
+        ? {
+            'raster-opacity': ['interpolate', ['linear'], ['zoom'], 4, 0.13, 11, 0.25],
+            'raster-saturation': -0.96,
+            'raster-brightness-min': 0.0,
+            'raster-brightness-max': 0.34,
+            'raster-contrast': 0.26,
+          }
+        : isLight
+          ? {
+              'raster-opacity': 0.78,
+              'raster-saturation': -0.8,
+              'raster-brightness-min': 0.18,
+              'raster-contrast': -0.14,
+            }
+          : {
+              'raster-opacity': 0.96,
+              'raster-saturation': -0.1,
+            },
+    },
+  ];
+
+  if (isDark) {
+    layers.push(
+      {
+        id: 'japan-land-dark-fill',
+        type: 'fill',
+        source: 'japan-land',
+        paint: {
+          'fill-color': '#121c2c',
+          'fill-opacity': ['interpolate', ['linear'], ['zoom'], 4, 0.9, 10, 0.55, 13, 0.24],
+        },
+      },
+      {
+        id: 'japan-land-dark-border',
+        type: 'line',
+        source: 'japan-land',
+        paint: {
+          'line-color': '#233349',
+          'line-width': 0.6,
+          'line-opacity': 0.65,
+        },
+      }
+    );
+  }
+
+  return {
+    version: 8,
+    sources: {
+      'osm-raster': {
+        type: 'raster',
+        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+        tileSize: 256,
+        attribution: '&copy; OpenStreetMap contributors',
+      },
+      'japan-land': {
+        type: 'geojson',
+        data: getAllJapanMunicipalitiesGeoJson(),
+      },
+    },
+    layers,
+  };
+}
+
+export function TrajectoryCinemaModal({
+  track,
+  homeBase,
+  onClose,
+}: TrajectoryCinemaModalProps) {
+  const mapContainerRef = useRef<HTMLDivElement>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const styleReadyRef = useRef(false);
+
+  const [theme, setTheme] = useState<MapTheme>('dark');
+  const [styleLoadedTick, setStyleLoadedTick] = useState(0);
+
+  // Playback state
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+
+  const [isPlaying, setIsPlaying] = useState(!prefersReducedMotion);
+  const [speed, setSpeed] = useState<PlaybackSpeed>(1);
+  const [hudProgress, setHudProgress] = useState(prefersReducedMotion ? 1 : 0);
+  const [hudTimeMs, setHudTimeMs] = useState(prefersReducedMotion ? track.endMs : track.startMs);
+  const [hudDistanceKm, setHudDistanceKm] = useState(
+    prefersReducedMotion ? track.totalLengthKm : 0
+  );
+  const [hudAreaLabel, setHudAreaLabel] = useState(
+    track.stops[0]?.fullLabel ?? homeBase?.areaLabel ?? ''
+  );
+  const [hudOutingTitle, setHudOutingTitle] = useState(track.legs[0]?.outingTitle ?? track.title);
+
+  // Video export state
+  const [videoAspect, setVideoAspect] = useState<VideoAspectId>('reels');
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportPercent, setExportPercent] = useState(0);
+  const [exportMessage, setExportMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+  const exportAbortRef = useRef<AbortController | null>(null);
+
+  const progressRef = useRef(prefersReducedMotion ? 1 : 0);
+  const isPlayingRef = useRef(!prefersReducedMotion);
+  const speedRef = useRef<PlaybackSpeed>(1);
+  const themeRef = useRef<MapTheme>('dark');
+  const rafRef = useRef<number | null>(null);
+  const lastFrameMsRef = useRef(0);
+  const lastHudSyncMsRef = useRef(0);
+
+  useEffect(() => {
+    speedRef.current = speed;
+  }, [speed]);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  useEffect(() => {
+    themeRef.current = theme;
+  }, [theme]);
+
+  // Visited municipality choropleth GeoJSON for this track
+  const choroplethGeo = useMemo(() => {
+    const maxDur = Math.max(...track.municipalities.map((m) => m.durationMin), 60);
+    return buildVisitedMunicipalitiesGeoJson(
+      track.municipalities
+        .filter((m) => m.isDomestic)
+        .map((m) => ({
+          code: m.code,
+          fullLabel: m.fullLabel,
+          prefecture: m.prefecture,
+          municipality: m.municipality,
+          durationMin: m.durationMin,
+          visitDays: 1,
+          visitCount: m.visitCount,
+          intensity: Math.min(1, Math.max(0.28, m.durationMin / maxDur)),
+          isHomeOrWork: false,
+        }))
+    );
+  }, [track]);
+
+  // Lock background scroll & close on Escape
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isExporting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+      exportAbortRef.current?.abort();
+    };
+  }, [onClose, isExporting]);
+
+  // Draw one glowing light-beam frame onto the HiDPI 2D overlay canvas
+  const renderOverlayFrame = useCallback(
+    (progress: number, clockMs: number, syncHud: boolean) => {
+      const map = mapRef.current;
+      const canvas = overlayCanvasRef.current;
+      if (!map || !canvas) return;
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cssW = canvas.clientWidth;
+      const cssH = canvas.clientHeight;
+      if (cssW <= 0 || cssH <= 0) return;
+
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
+
+      const frame = sampleCinemaFrame(track, progress);
+
+      drawGlowingTrajectory({
+        ctx,
+        width: cssW,
+        height: cssH,
+        track,
+        frame,
+        homeBase,
+        project: (lngLat) => map.project(lngLat),
+        isDark: themeRef.current === 'dark',
+        clockMs,
+        scaleFactor: 1,
+      });
+
+      ctx.restore();
+
+      const now = performance.now();
+      if (syncHud || now - lastHudSyncMsRef.current > 55) {
+        lastHudSyncMsRef.current = now;
+        setHudProgress(frame.progress);
+        setHudTimeMs(frame.currentTimeMs);
+        setHudDistanceKm(frame.traveledKm);
+        setHudAreaLabel(frame.currentAreaLabel);
+        setHudOutingTitle(frame.activeOutingTitle);
+      }
+    },
+    [track, homeBase]
+  );
+
+  // Initialize fullscreen MapLibre GL map (with preserveDrawingBuffer for Instagram video export)
+  useEffect(() => {
+    if (!mapContainerRef.current || mapRef.current) return;
+
+    styleReadyRef.current = false;
+    const map = new maplibregl.Map({
+      container: mapContainerRef.current,
+      style: buildCinemaBaseStyle(themeRef.current),
+      center: [137.8, 36.2],
+      zoom: 5.2,
+      attributionControl: false,
+      canvasContextAttributes: {
+        preserveDrawingBuffer: true,
+        antialias: true,
+      },
+    });
+
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+
+    const fitTrackCamera = () => {
+      const [[minLng, minLat], [maxLng, maxLat]] = track.bounds;
+      const b = new maplibregl.LngLatBounds([minLng, minLat], [maxLng, maxLat]);
+      if (!b.isEmpty()) {
+        const isNarrow = window.innerWidth < 640;
+        map.fitBounds(b, {
+          padding: {
+            top: isNarrow ? 170 : 120,
+            bottom: isNarrow ? 115 : 108,
+            left: isNarrow ? 34 : 96,
+            right: isNarrow ? 34 : 72,
+          },
+          maxZoom: 11.4,
+          duration: 0,
+        });
+      }
+    };
+
+    map.on('style.load', () => {
+      styleReadyRef.current = true;
+      setStyleLoadedTick((n) => n + 1);
+    });
+
+    map.on('load', () => {
+      fitTrackCamera();
+      renderOverlayFrame(progressRef.current, performance.now(), true);
+    });
+
+    // Keep 2D glowing overlay locked to WebGL camera during any pan/zoom/resize
+    const syncOnCamera = () => {
+      renderOverlayFrame(progressRef.current, performance.now(), false);
+    };
+    map.on('move', syncOnCamera);
+    map.on('resize', syncOnCamera);
+
+    mapRef.current = map;
+    return () => {
+      styleReadyRef.current = false;
+      map.remove();
+      mapRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [track]);
+
+  // Switch theme inside cinema modal
+  const prevThemeRef = useRef<MapTheme>(theme);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || prevThemeRef.current === theme) return;
+    prevThemeRef.current = theme;
+    styleReadyRef.current = false;
+    map.setStyle(buildCinemaBaseStyle(theme));
+  }, [theme]);
+
+  // Add visited municipality polygons onto the cinema MapLibre style
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+
+    const isDark = theme === 'dark';
+    const src = map.getSource('cinema-munis') as maplibregl.GeoJSONSource | undefined;
+    if (src) {
+      src.setData(choroplethGeo);
+    } else {
+      map.addSource('cinema-munis', { type: 'geojson', data: choroplethGeo });
+      map.addLayer({
+        id: 'cinema-munis-fill',
+        type: 'fill',
+        source: 'cinema-munis',
+        paint: {
+          'fill-color': [
+            'interpolate',
+            ['linear'],
+            ['get', 'intensity'],
+            0.0,
+            isDark ? '#115e59' : '#5eead4',
+            0.6,
+            isDark ? '#0d9488' : '#14b8a6',
+            1.0,
+            isDark ? '#f59e0b' : '#0f766e',
+          ],
+          'fill-opacity': isDark ? 0.42 : 0.3,
+        },
+      });
+      map.addLayer({
+        id: 'cinema-munis-outline',
+        type: 'line',
+        source: 'cinema-munis',
+        paint: {
+          'line-color': isDark ? '#2dd4bf' : '#0f766e',
+          'line-width': 1.2,
+          'line-opacity': isDark ? 0.72 : 0.55,
+        },
+      });
+    }
+
+    renderOverlayFrame(progressRef.current, performance.now(), false);
+  }, [styleLoadedTick, theme, choroplethGeo, renderOverlayFrame]);
+
+  // Continuous 60fps requestAnimationFrame loop (animates orb pulse even when paused, advances route when playing!)
+  useEffect(() => {
+    // Fluid visual duration: single outing ~6.5–8.5s, full year ~9.5–14s
+    const baseDurationMs = track.isPeriodTrack
+      ? Math.min(14000, Math.max(9000, 6500 + track.outingCount * 580))
+      : Math.min(8800, Math.max(6000, 5200 + track.legs.length * 420));
+
+    lastFrameMsRef.current = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.min(64, Math.max(0, now - lastFrameMsRef.current));
+      lastFrameMsRef.current = now;
+
+      if (isPlayingRef.current && !isExporting) {
+        const next = Math.min(1, progressRef.current + (dt * speedRef.current) / baseDurationMs);
+        progressRef.current = next;
+        renderOverlayFrame(next, now, next >= 1);
+        if (next >= 1) {
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+        }
+      } else if (!isExporting) {
+        // Keep the orb halo gently breathing at 60fps even while paused
+        renderOverlayFrame(progressRef.current, now, false);
+      }
+
+      rafRef.current = requestAnimationFrame(tick);
+    };
+
+    rafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [track, isExporting, renderOverlayFrame]);
+
+  const handleTogglePlay = () => {
+    if (isExporting) return;
+    if (isPlaying) {
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+    } else {
+      if (progressRef.current >= 0.995) {
+        progressRef.current = 0;
+        renderOverlayFrame(0, performance.now(), true);
+      }
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+    }
+  };
+
+  const handleReplay = () => {
+    if (isExporting) return;
+    progressRef.current = 0;
+    renderOverlayFrame(0, performance.now(), true);
+    isPlayingRef.current = true;
+    setIsPlaying(true);
+  };
+
+  const handleScrub = (val: number) => {
+    if (isExporting) return;
+    const t = Math.max(0, Math.min(1, val / 1000));
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+    progressRef.current = t;
+    renderOverlayFrame(t, performance.now(), true);
+  };
+
+  const cycleSpeed = () => {
+    setSpeed((curr) => (curr === 0.5 ? 1 : curr === 1 ? 2 : 0.5));
+  };
+
+  const handleExportVideo = async () => {
+    const map = mapRef.current;
+    if (!map || isExporting) return;
+
+    setExportMessage(null);
+    setExportPercent(0);
+    setIsExporting(true);
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+
+    try {
+      const result = await exportTrajectoryVideo({
+        map,
+        track,
+        homeBase,
+        isDark: theme === 'dark',
+        aspect: videoAspect,
+        onProgress: (pct) => setExportPercent(pct),
+        signal: controller.signal,
+      });
+
+      const mb = (result.sizeBytes / (1024 * 1024)).toFixed(1);
+      setExportMessage({
+        kind: 'ok',
+        text: result.isMp4
+          ? `${result.filename}（${mb}MB / MP4）を保存しました。そのままInstagramに投稿できます。`
+          : `${result.filename}（${mb}MB / WebM）を保存しました。`,
+      });
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setExportMessage({
+          kind: 'err',
+          text:
+            err instanceof Error
+              ? err.message
+              : '動画の書き出しに失敗しました。別ブラウザでお試しください。',
+        });
+      }
+    } finally {
+      setIsExporting(false);
+      exportAbortRef.current = null;
+      renderOverlayFrame(progressRef.current, performance.now(), true);
+    }
+  };
+
+  const { dateLine, timeLine } = formatCinemaDateParts(hudTimeMs);
+  const distText = formatCinemaDistanceKm(hudDistanceKm);
+
+  return (
+    <div
+      id="trajectory-cinema-modal"
+      className="cinema-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${track.title} の移動軌跡アニメーション`}
+    >
+      {/* Fullscreen MapLibre GL Canvas + Synchronized 60fps Glowing Light-Beam Overlay */}
+      <div className="cinema-stage">
+        <div ref={mapContainerRef} id="cinema-map-canvas" className="cinema-map-layer" />
+        <canvas ref={overlayCanvasRef} id="cinema-glow-canvas" className="cinema-overlay-canvas" />
+
+        {/* TOP-LEFT CINEMA HUD: 年月日・日時・移動距離・現在地 */}
+        <div id="cinema-telemetry-hud" className="cinema-telemetry-hud">
+          <div className="cinema-hud-tag">
+            <span className="live-dot" aria-hidden="true" />
+            <span>{track.title}</span>
+          </div>
+
+          <div className="cinema-hud-datetime tabular">
+            <span id="cinema-hud-date" className="cinema-hud-date">
+              {dateLine}
+            </span>
+            <span id="cinema-hud-time" className="cinema-hud-time mono">
+              {timeLine}
+            </span>
+          </div>
+
+          <div className="cinema-hud-distance-row">
+            <span className="cinema-hud-distance-label">移動距離</span>
+            <span id="cinema-hud-distance" className="cinema-hud-distance mono">
+              {distText}
+            </span>
+          </div>
+
+          <div className="cinema-hud-location">
+            <span id="cinema-hud-area">{hudAreaLabel}</span>
+            {track.isPeriodTrack && hudOutingTitle && (
+              <span className="cinema-hud-outing-chip">{hudOutingTitle}</span>
+            )}
+          </div>
+        </div>
+
+        {/* TOP-RIGHT CONTROLS: Theme, Instagram Video Download, Close */}
+        <div className="cinema-top-actions">
+          <div className="cinema-glass-group" role="tablist" aria-label="地図スタイル">
+            <button
+              id="cinema-theme-dark"
+              type="button"
+              role="tab"
+              aria-selected={theme === 'dark'}
+              className={`cinema-pill-btn ${theme === 'dark' ? 'active' : ''}`}
+              disabled={isExporting}
+              onClick={() => setTheme('dark')}
+            >
+              <Moon size={13} aria-hidden="true" />
+              <span>ナイト</span>
+            </button>
+            <button
+              id="cinema-theme-light"
+              type="button"
+              role="tab"
+              aria-selected={theme === 'light'}
+              className={`cinema-pill-btn ${theme === 'light' ? 'active' : ''}`}
+              disabled={isExporting}
+              onClick={() => setTheme('light')}
+            >
+              <Sun size={13} aria-hidden="true" />
+              <span>ライト</span>
+            </button>
+            <button
+              id="cinema-theme-detail"
+              type="button"
+              role="tab"
+              aria-selected={theme === 'detail'}
+              className={`cinema-pill-btn ${theme === 'detail' ? 'active' : ''}`}
+              disabled={isExporting}
+              onClick={() => setTheme('detail')}
+            >
+              <Layers size={13} aria-hidden="true" />
+              <span>詳細</span>
+            </button>
+          </div>
+
+          <div className="cinema-glass-group cinema-export-group">
+            <select
+              id="cinema-video-aspect"
+              aria-label="動画の画面比率"
+              className="cinema-aspect-select"
+              value={videoAspect}
+              disabled={isExporting}
+              onChange={(e) => setVideoAspect(e.target.value as VideoAspectId)}
+            >
+              {Object.values(VIDEO_ASPECT_PRESETS).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+
+            {isExporting ? (
+              <button
+                id="btn-cancel-video"
+                type="button"
+                className="cinema-export-btn recording"
+                onClick={() => exportAbortRef.current?.abort()}
+              >
+                <Loader2 size={14} className="spin-icon" aria-hidden="true" />
+                <span className="tabular">書き出し中 {exportPercent}%</span>
+              </button>
+            ) : (
+              <button
+                id="btn-export-video"
+                type="button"
+                className="cinema-export-btn"
+                onClick={handleExportVideo}
+              >
+                <Download size={14} aria-hidden="true" />
+                <span>動画保存</span>
+              </button>
+            )}
+          </div>
+
+          <button
+            id="btn-close-cinema"
+            type="button"
+            className="cinema-close-circle"
+            aria-label="全画面を閉じる"
+            disabled={isExporting}
+            onClick={onClose}
+          >
+            <X size={19} aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Export status toast */}
+        {exportMessage && (
+          <div
+            className={`cinema-toast ${exportMessage.kind}`}
+            role="status"
+            aria-live="polite"
+          >
+            <CheckCircle2 size={16} aria-hidden="true" />
+            <span>{exportMessage.text}</span>
+            <button
+              type="button"
+              className="cinema-toast-close"
+              aria-label="通知を閉じる"
+              onClick={() => setExportMessage(null)}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {/* Recording indicator overlay */}
+        {isExporting && (
+          <div className="cinema-recording-badge" aria-live="polite">
+            <span className="rec-dot" aria-hidden="true" />
+            <span className="tabular">
+              Instagram用動画（{VIDEO_ASPECT_PRESETS[videoAspect].shortLabel}）を生成中… {exportPercent}%
+            </span>
+          </div>
+        )}
+
+        {/* BOTTOM GLASSMORPHIC PLAYBACK DOCK */}
+        <div className="cinema-playback-dock" role="region" aria-label="軌跡アニメーション操作">
+          <button
+            id="cinema-play-pause"
+            type="button"
+            className="playback-icon-btn primary"
+            aria-label={isPlaying ? '一時停止' : '再生'}
+            disabled={isExporting}
+            onClick={handleTogglePlay}
+          >
+            {isPlaying ? <Pause size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
+          </button>
+
+          <button
+            id="cinema-replay"
+            type="button"
+            className="playback-icon-btn"
+            title="最初から再生"
+            aria-label="最初から再生"
+            disabled={isExporting}
+            onClick={handleReplay}
+          >
+            <RotateCcw size={15} aria-hidden="true" />
+          </button>
+
+          <input
+            id="cinema-progress-slider"
+            type="range"
+            className="playback-slider"
+            aria-label="再生位置"
+            min={0}
+            max={1000}
+            disabled={isExporting}
+            value={Math.round(hudProgress * 1000)}
+            onChange={(e) => handleScrub(Number(e.target.value))}
+          />
+
+          <button
+            id="cinema-speed"
+            type="button"
+            className="playback-speed-btn tabular"
+            title="再生速度切替"
+            disabled={isExporting}
+            onClick={cycleSpeed}
+          >
+            {speed}x
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -12,7 +12,10 @@ import { lookupMunicipality } from '../municipalityLookup';
 import {
   buildDistanceCircleGeoJson,
   buildOutingRouteTrack,
+  buildPeriodOutingTrack,
+  sampleCinemaFrame,
   sampleTrackAtProgress,
+  smoothPolylineCatmullRom,
 } from '../routeAnimation';
 import { buildSampleTimelineJson } from '../sampleData';
 import { parseTimelineFiles } from '../timelineParser';
@@ -290,5 +293,35 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     const ring = buildDistanceCircleGeoJson(home!, 30);
     expect(ring.features).toHaveLength(1);
     expect(ring.features[0].geometry.type).toBe('Polygon');
+  });
+
+  it('smooths jagged coordinates with Catmull-Rom spline and builds chronological full-year tracks', () => {
+    const raw: [number, number][] = [
+      [139.7, 35.6],
+      [138.9, 35.2],
+      [136.9, 35.1],
+      [135.7, 35.0],
+    ];
+    const smoothed = smoothPolylineCatmullRom(raw, 8);
+    expect(smoothed.length).toBeGreaterThan(raw.length * 4);
+    expect(smoothed[0]).toEqual(raw[0]);
+    expect(smoothed[smoothed.length - 1]).toEqual(raw[raw.length - 1]);
+
+    const sample = buildSampleTimelineJson();
+    const parsed = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
+    const home = detectHomeBase(parsed);
+    const all50 = detectAllTrips(parsed, home, 50, {});
+    const trips2025 = all50.filter((t) => t.startDate.startsWith('2025'));
+
+    const yearTrack = buildPeriodOutingTrack(trips2025, home, '2025年のおでかけ軌跡');
+    expect(yearTrack).not.toBeNull();
+    expect(yearTrack!.isPeriodTrack).toBe(true);
+    expect(yearTrack!.outingCount).toBe(trips2025.length);
+    expect(yearTrack!.totalLengthKm).toBeGreaterThan(2500);
+
+    const frameMid = sampleCinemaFrame(yearTrack!, 0.5);
+    expect(frameMid.tailCoords.length).toBeGreaterThanOrEqual(2);
+    expect(frameMid.traveledKm).toBeGreaterThan(1000);
+    expect(frameMid.activeOutingTitle.length).toBeGreaterThan(0);
   });
 });

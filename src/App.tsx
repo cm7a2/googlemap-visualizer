@@ -9,6 +9,7 @@ import { ImportView } from './components/ImportView';
 import { OutingList } from './components/OutingList';
 import { OutingMapView } from './components/OutingMapView';
 import { PeriodFilterBar } from './components/PeriodFilterBar';
+import { TrajectoryCinemaModal } from './components/TrajectoryCinemaModal';
 import type {
   DetectedTrip,
   OutingThresholdKm,
@@ -21,6 +22,11 @@ import {
   detectAllTrips,
   detectHomeBase,
 } from './utils/analytics';
+import {
+  buildOutingRouteTrack,
+  buildPeriodOutingTrack,
+  type AnimatedOutingTrack,
+} from './utils/routeAnimation';
 import { buildSampleTimelineJson } from './utils/sampleData';
 import { parseTimelineFiles } from './utils/timelineParser';
 import type { WorkerMessage } from './workers/parseWorker';
@@ -28,6 +34,11 @@ import type { WorkerMessage } from './workers/parseWorker';
 type AreaFilter =
   | { kind: 'pref'; value: string }
   | { kind: 'muni'; value: string }
+  | null;
+
+type CinemaSelection =
+  | { kind: 'trip'; tripId: string }
+  | { kind: 'period' }
   | null;
 
 export default function App() {
@@ -38,7 +49,7 @@ export default function App() {
     month: 1,
   }));
   const [thresholdKm, setThresholdKm] = useState<OutingThresholdKm>(30);
-  const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
+  const [cinemaSelection, setCinemaSelection] = useState<CinemaSelection>(null);
   const [areaFilter, setAreaFilter] = useState<AreaFilter>(null);
 
   // Parsing state
@@ -47,7 +58,6 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
 
   const workerRef = useRef<Worker | null>(null);
-  const mapAnchorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     return () => {
@@ -66,7 +76,7 @@ export default function App() {
       year: latestYear,
       month: latestMonth,
     });
-    setSelectedTripId(null);
+    setCinemaSelection(null);
     setAreaFilter(null);
     setError(null);
   }, []);
@@ -174,8 +184,6 @@ export default function App() {
   );
 
   const periodTrips = useMemo(() => analytics?.trips ?? [], [analytics]);
-
-  // Area statistics strictly derived from the active outings (都道府県・市区町村グルーピング)
   const outingAreas = useMemo(() => aggregateOutingAreas(periodTrips), [periodTrips]);
 
   const filteredTrips = useMemo(() => {
@@ -188,10 +196,28 @@ export default function App() {
     return periodTrips.filter((t) => t.municipalities.some((m) => m.code === areaFilter.value));
   }, [periodTrips, areaFilter]);
 
-  const selectedTrip: DetectedTrip | null = useMemo(() => {
-    if (!selectedTripId) return null;
-    return filteredTrips.find((t) => t.id === selectedTripId) ?? null;
-  }, [filteredTrips, selectedTripId]);
+  const periodTitle = useMemo(() => {
+    if (period.mode === 'year') return `${period.year}年のおでかけ軌跡`;
+    if (period.mode === 'month') return `${period.year}年${period.month}月のおでかけ軌跡`;
+    return '全期間のおでかけ軌跡';
+  }, [period]);
+
+  const periodPlayLabel = useMemo(() => {
+    if (period.mode === 'year') return `${period.year}年全体を再生`;
+    if (period.mode === 'month') return `${period.month}月全体を再生`;
+    return '全期間の軌跡を再生';
+  }, [period]);
+
+  // Active fullscreen cinema track (either a selected outing OR the entire year/period!)
+  const activeCinemaTrack: AnimatedOutingTrack | null = useMemo(() => {
+    if (!cinemaSelection) return null;
+    if (cinemaSelection.kind === 'trip') {
+      const trip = filteredTrips.find((t) => t.id === cinemaSelection.tripId);
+      if (!trip) return null;
+      return buildOutingRouteTrack(trip, homeBase);
+    }
+    return buildPeriodOutingTrack(filteredTrips, homeBase, periodTitle);
+  }, [cinemaSelection, filteredTrips, homeBase, periodTitle]);
 
   const totalOutingDays = useMemo(
     () => periodTrips.reduce((sum, t) => sum + t.days, 0),
@@ -208,15 +234,12 @@ export default function App() {
   );
 
   const handleSelectTrip = useCallback((trip: DetectedTrip) => {
-    setSelectedTripId(trip.id);
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-      mapAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    setCinemaSelection({ kind: 'trip', tripId: trip.id });
   }, []);
 
   const handleResetData = useCallback(() => {
     setTimelineData(null);
-    setSelectedTripId(null);
+    setCinemaSelection(null);
     setAreaFilter(null);
     setError(null);
   }, []);
@@ -271,12 +294,12 @@ export default function App() {
           thresholdKm={thresholdKm}
           onChangePeriod={(next) => {
             setPeriod(next);
-            setSelectedTripId(null);
+            setCinemaSelection(null);
             setAreaFilter(null);
           }}
           onChangeThresholdKm={(km) => {
             setThresholdKm(km);
-            setSelectedTripId(null);
+            setCinemaSelection(null);
             setAreaFilter(null);
           }}
         />
@@ -351,18 +374,18 @@ export default function App() {
               </div>
             </section>
 
-            {/* Primary Split Workspace: Interactive Animated Map + Outing Cards */}
-            <div ref={mapAnchorRef} id="outing-map-anchor" className="outing-workspace">
+            {/* Primary Split Workspace: Overview Map + Selectable Outing Cards */}
+            <div className="outing-workspace">
               <OutingMapView
                 trips={filteredTrips}
                 outingAreas={outingAreas.municipalities}
                 homeBase={homeBase}
                 thresholdKm={thresholdKm}
-                selectedTrip={selectedTrip}
                 selectedAreaCode={areaFilter?.kind === 'muni' ? areaFilter.value : null}
-                onClearSelectedTrip={() => setSelectedTripId(null)}
+                periodPlayLabel={periodPlayLabel}
+                onPlayPeriodTrack={() => setCinemaSelection({ kind: 'period' })}
                 onSelectAreaCode={(code) => {
-                  if (!selectedTrip && code) {
+                  if (code) {
                     setAreaFilter((curr) =>
                       curr?.kind === 'muni' && curr.value === code
                         ? null
@@ -379,18 +402,28 @@ export default function App() {
                 overseasCountries={outingAreas.overseasCountries}
                 municipalities={outingAreas.municipalities}
                 thresholdKm={thresholdKm}
-                selectedTripId={selectedTrip?.id ?? null}
+                selectedTripId={cinemaSelection?.kind === 'trip' ? cinemaSelection.tripId : null}
                 areaFilter={areaFilter}
                 onSelectTrip={handleSelectTrip}
                 onChangeAreaFilter={(next) => {
                   setAreaFilter(next);
-                  setSelectedTripId(null);
+                  setCinemaSelection(null);
                 }}
               />
             </div>
           </div>
         )}
       </main>
+
+      {/* Fullscreen Cinema Trajectory Popup Modal (Single Outing OR Entire Year/Period!) */}
+      {activeCinemaTrack && (
+        <TrajectoryCinemaModal
+          key={activeCinemaTrack.trackId}
+          track={activeCinemaTrack}
+          homeBase={homeBase}
+          onClose={() => setCinemaSelection(null)}
+        />
+      )}
     </div>
   );
 }

@@ -1,23 +1,20 @@
 import {
   Layers,
   Moon,
-  Pause,
   Play,
-  RotateCcw,
   Sparkles,
   Sun,
-  X,
 } from 'lucide-react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   TRANSPORT_META,
   type DetectedTrip,
 } from '../types/timeline';
 import type { HomeBaseInfo, OutingAreaSummary } from '../utils/analytics';
-import { formatDateRangeJP, formatDurationMin, formatTimeHM } from '../utils/format';
+import { formatDateRangeJP, formatDurationMin } from '../utils/format';
 import {
   buildVisitedMunicipalitiesGeoJson,
   getAllJapanMunicipalitiesGeoJson,
@@ -25,12 +22,8 @@ import {
 import {
   buildCurvedArc,
   buildDistanceCircleGeoJson,
-  buildFullTrackGeoJson,
-  buildOutingRouteTrack,
-  sampleTrackAtProgress,
 } from '../utils/routeAnimation';
 
-// Ensure MapLibre GL v6 always locates its worker script cleanly under Vite dev & GitHub Pages subpath builds
 maplibregl.setWorkerUrl(maplibreWorkerUrl);
 
 type MapTheme = 'light' | 'dark' | 'detail';
@@ -40,9 +33,9 @@ interface OutingMapViewProps {
   outingAreas: OutingAreaSummary[];
   homeBase: HomeBaseInfo | null;
   thresholdKm: number;
-  selectedTrip: DetectedTrip | null;
   selectedAreaCode: string | null;
-  onClearSelectedTrip: () => void;
+  periodPlayLabel: string;
+  onPlayPeriodTrack: () => void;
   onSelectAreaCode?: (code: string | null) => void;
 }
 
@@ -59,15 +52,6 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function formatMonthDayTime(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getMonth() + 1}/${d.getDate()} ${formatTimeHM(ms)}`;
-}
-
-/**
- * Self-contained MapLibre GL StyleSpecification with instant load (no external style JSON)
- * combining GPU-styled OpenStreetMap tiles with our bundled 1,751-municipality Japan vector mesh.
- */
 function buildBaseStyle(theme: MapTheme): maplibregl.StyleSpecification {
   const isDark = theme === 'dark';
   const isLight = theme === 'light';
@@ -153,9 +137,9 @@ export function OutingMapView({
   outingAreas,
   homeBase,
   thresholdKm,
-  selectedTrip,
   selectedAreaCode,
-  onClearSelectedTrip,
+  periodPlayLabel,
+  onPlayPeriodTrack,
   onSelectAreaCode,
 }: OutingMapViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -163,41 +147,12 @@ export function OutingMapView({
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const styleReadyRef = useRef(false);
 
-  const [theme, setTheme] = useState<MapTheme>('light');
+  const [theme, setTheme] = useState<MapTheme>('dark');
   const [showChoropleth, setShowChoropleth] = useState(true);
   const [showThresholdRing, setShowThresholdRing] = useState(true);
   const [styleLoadedTick, setStyleLoadedTick] = useState(0);
   const [mapError, setMapError] = useState<string | null>(null);
 
-  // Playback state for selected outing trajectory animation
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [speed, setSpeed] = useState<1 | 2>(1);
-  const [hudProgress, setHudProgress] = useState(0);
-  const [hudAreaLabel, setHudAreaLabel] = useState('');
-  const [hudTimeMs, setHudTimeMs] = useState(0);
-
-  const progressRef = useRef(0);
-  const isPlayingRef = useRef(false);
-  const speedRef = useRef<1 | 2>(1);
-  const rafRef = useRef<number | null>(null);
-  const lastFrameMsRef = useRef<number>(0);
-  const lastHudSyncMsRef = useRef<number>(0);
-
-  useEffect(() => {
-    speedRef.current = speed;
-  }, [speed]);
-
-  useEffect(() => {
-    isPlayingRef.current = isPlaying;
-  }, [isPlaying]);
-
-  // Build animated track whenever a specific outing card is selected
-  const activeTrack = useMemo(
-    () => (selectedTrip ? buildOutingRouteTrack(selectedTrip, homeBase) : null),
-    [selectedTrip, homeBase]
-  );
-
-  // Build geodesic distance threshold circle around homeBase
   const homeRingGeo = useMemo(
     () => (homeBase ? buildDistanceCircleGeoJson(homeBase, thresholdKm) : EMPTY_FC),
     [homeBase, thresholdKm]
@@ -220,52 +175,7 @@ export function OutingMapView({
     [homeBase]
   );
 
-  // Build municipality choropleth + bubbles (switches smoothly between all outings vs selected outing)
-  const staticMapGeo = useMemo(() => {
-    if (selectedTrip && activeTrack) {
-      const maxDur = Math.max(...selectedTrip.municipalities.map((m) => m.durationMin), 60);
-      const choropleth = buildVisitedMunicipalitiesGeoJson(
-        selectedTrip.municipalities
-          .filter((m) => m.isDomestic)
-          .map((m) => ({
-            code: m.code,
-            fullLabel: m.fullLabel,
-            prefecture: m.prefecture,
-            municipality: m.municipality,
-            durationMin: m.durationMin,
-            visitDays: selectedTrip.days,
-            visitCount: m.visitCount,
-            intensity: Math.min(1, Math.max(0.25, m.durationMin / maxDur)),
-            isHomeOrWork: false,
-          }))
-      );
-
-      const ghostTrack = buildFullTrackGeoJson(activeTrack);
-
-      const stopBubbles: GeoJSON.FeatureCollection = {
-        type: 'FeatureCollection',
-        features: activeTrack.stops.map((s) => ({
-          type: 'Feature',
-          properties: {
-            code: s.code,
-            fullLabel: s.fullLabel,
-            durationMin: Math.round(s.durationMin),
-            visitCount: s.visitCount,
-            outingCount: 1,
-            dateRange: formatDateRangeJP(selectedTrip.startDate, selectedTrip.endDate),
-            radius: 7.5,
-            isSelected: false,
-            isIntl: !selectedTrip.municipalities.find((m) => m.code === s.code)?.isDomestic,
-            reachProgress: s.reachProgress,
-          },
-          geometry: { type: 'Point', coordinates: [s.center.lng, s.center.lat] },
-        })),
-      };
-
-      return { choropleth, bubbles: stopBubbles, overviewRoutes: EMPTY_FC, ghostTrack };
-    }
-
-    // Overview mode: all outing areas + subtle overview arcs
+  const overviewGeo = useMemo(() => {
     const maxLog = Math.max(
       ...outingAreas.map((m) => Math.log10(Math.max(m.durationMin, 20) + 10)),
       1.5
@@ -309,7 +219,6 @@ export function OutingMapView({
       }),
     };
 
-    // Subtle overview trajectories connecting homeBase / trip routes
     const routeFeatures: GeoJSON.Feature[] = [];
     for (const trip of trips.slice(0, 120)) {
       if (trip.activities.length > 0) {
@@ -359,157 +268,9 @@ export function OutingMapView({
     return {
       choropleth,
       bubbles,
-      overviewRoutes: { type: 'FeatureCollection' as const, features: routeFeatures },
-      ghostTrack: EMPTY_FC,
+      routes: { type: 'FeatureCollection' as const, features: routeFeatures },
     };
-  }, [selectedTrip, activeTrack, outingAreas, trips, homeBase, selectedAreaCode]);
-
-  // Apply an animation frame directly to MapLibre GeoJSON sources (zero React re-render overhead!)
-  const pushTrackFrameToMap = useCallback(
-    (progress: number, forceHudSync = false) => {
-      const map = mapRef.current;
-      if (!activeTrack) return;
-
-      const sample = sampleTrackAtProgress(activeTrack, progress);
-
-      if (map && styleReadyRef.current) {
-        const animSrc = map.getSource('anim-route') as maplibregl.GeoJSONSource | undefined;
-        animSrc?.setData(sample.completedRoutes);
-
-        const headSrc = map.getSource('anim-head') as maplibregl.GeoJSONSource | undefined;
-        headSrc?.setData({
-          type: 'FeatureCollection',
-          features: [
-            {
-              type: 'Feature',
-              properties: {
-                isFlight: sample.currentMode === 'flight',
-                areaLabel: sample.currentAreaLabel,
-              },
-              geometry: { type: 'Point', coordinates: sample.headPoint },
-            },
-          ],
-        });
-
-        // Highlight reached stops as the moving marker reaches each municipality
-        const bubblesSrc = map.getSource('muni-bubbles') as maplibregl.GeoJSONSource | undefined;
-        if (bubblesSrc && selectedTrip) {
-          bubblesSrc.setData({
-            type: 'FeatureCollection',
-            features: activeTrack.stops.map((s) => ({
-              type: 'Feature',
-              properties: {
-                code: s.code,
-                fullLabel: s.fullLabel,
-                durationMin: Math.round(s.durationMin),
-                visitCount: s.visitCount,
-                outingCount: 1,
-                dateRange: formatDateRangeJP(selectedTrip.startDate, selectedTrip.endDate),
-                radius: sample.reachedStopCodes.has(s.code) ? 9.5 : 6.0,
-                isSelected: sample.reachedStopCodes.has(s.code),
-                isIntl: !selectedTrip.municipalities.find((m) => m.code === s.code)?.isDomestic,
-              },
-              geometry: { type: 'Point', coordinates: [s.center.lng, s.center.lat] },
-            })),
-          });
-        }
-      }
-
-      const now = performance.now();
-      if (forceHudSync || now - lastHudSyncMsRef.current > 65) {
-        lastHudSyncMsRef.current = now;
-        setHudProgress(sample.progress);
-        setHudAreaLabel(sample.currentAreaLabel);
-        setHudTimeMs(sample.currentTimeMs);
-      }
-    },
-    [activeTrack, selectedTrip]
-  );
-
-  // Reset playback UI state cleanly whenever selected outing changes (React-recommended pattern, 0 lint warnings)
-  const trackId = activeTrack?.tripId ?? null;
-  const [prevTrackId, setPrevTrackId] = useState<string | null>(null);
-  if (trackId !== prevTrackId) {
-    setPrevTrackId(trackId);
-    const reduced =
-      typeof window !== 'undefined' &&
-      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-    setIsPlaying(Boolean(trackId) && !reduced);
-    setHudProgress(trackId && reduced ? 1 : 0);
-    setHudAreaLabel(activeTrack?.stops[0]?.fullLabel ?? '');
-    setHudTimeMs(activeTrack?.startMs ?? 0);
-  }
-
-  // Sync imperative animation refs & initial MapLibre frame whenever activeTrack changes
-  useEffect(() => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-
-    if (!activeTrack) {
-      progressRef.current = 0;
-      isPlayingRef.current = false;
-      return;
-    }
-
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-
-    if (prefersReducedMotion) {
-      progressRef.current = 1;
-      isPlayingRef.current = false;
-      pushTrackFrameToMap(1, false);
-    } else {
-      progressRef.current = 0;
-      isPlayingRef.current = true;
-      lastFrameMsRef.current = performance.now();
-      pushTrackFrameToMap(0, false);
-    }
-  }, [activeTrack, pushTrackFrameToMap]);
-
-  // 60fps requestAnimationFrame loop while playing
-  useEffect(() => {
-    if (!isPlaying || !activeTrack) {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-      return;
-    }
-
-    // Smooth visual duration: 5.5s–8.5s scaled lightly by number of legs
-    const baseDurationMs = Math.min(8500, Math.max(5200, 4400 + activeTrack.legs.length * 450));
-    lastFrameMsRef.current = performance.now();
-
-    const tick = (now: number) => {
-      if (!isPlayingRef.current) return;
-      const dt = Math.min(80, Math.max(0, now - lastFrameMsRef.current));
-      lastFrameMsRef.current = now;
-
-      const next = Math.min(1, progressRef.current + (dt * speedRef.current) / baseDurationMs);
-      progressRef.current = next;
-      pushTrackFrameToMap(next, next >= 1);
-
-      if (next >= 1) {
-        isPlayingRef.current = false;
-        setIsPlaying(false);
-        rafRef.current = null;
-        return;
-      }
-
-      rafRef.current = requestAnimationFrame(tick);
-    };
-
-    rafRef.current = requestAnimationFrame(tick);
-    return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
-  }, [isPlaying, activeTrack, pushTrackFrameToMap]);
+  }, [outingAreas, trips, homeBase, selectedAreaCode]);
 
   // Initialize MapLibre GL once
   useEffect(() => {
@@ -617,7 +378,6 @@ export function OutingMapView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Switch map theme cleanly
   const prevThemeRef = useRef<MapTheme>(theme);
   useEffect(() => {
     const map = mapRef.current;
@@ -627,19 +387,17 @@ export function OutingMapView({
     map.setStyle(buildBaseStyle(theme));
   }, [theme]);
 
-  // Sync all MapLibre sources & layers cleanly after style.load or data updates
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReadyRef.current) return;
 
     const isDark = theme === 'dark';
 
-    // 1. Visited Municipalities Choropleth
     const choroSrc = map.getSource('visited-munis') as maplibregl.GeoJSONSource | undefined;
     if (choroSrc) {
-      choroSrc.setData(staticMapGeo.choropleth);
+      choroSrc.setData(overviewGeo.choropleth);
     } else {
-      map.addSource('visited-munis', { type: 'geojson', data: staticMapGeo.choropleth });
+      map.addSource('visited-munis', { type: 'geojson', data: overviewGeo.choropleth });
       map.addLayer({
         id: 'visited-munis-fill',
         type: 'fill',
@@ -671,7 +429,6 @@ export function OutingMapView({
       });
     }
 
-    // 2. Home Threshold Geodesic Ring (10 / 30 / 50 / 100km)
     const ringSrc = map.getSource('home-ring') as maplibregl.GeoJSONSource | undefined;
     if (ringSrc) {
       ringSrc.setData(homeRingGeo);
@@ -699,12 +456,11 @@ export function OutingMapView({
       });
     }
 
-    // 3. Overview Routes (when no outing is selected)
     const ovSrc = map.getSource('overview-routes') as maplibregl.GeoJSONSource | undefined;
     if (ovSrc) {
-      ovSrc.setData(staticMapGeo.overviewRoutes);
+      ovSrc.setData(overviewGeo.routes);
     } else {
-      map.addSource('overview-routes', { type: 'geojson', data: staticMapGeo.overviewRoutes });
+      map.addSource('overview-routes', { type: 'geojson', data: overviewGeo.routes });
       map.addLayer({
         id: 'overview-routes-glow',
         type: 'line',
@@ -712,8 +468,8 @@ export function OutingMapView({
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
           'line-color': ['case', ['get', 'isFlight'], isDark ? '#38bdf8' : '#0284c7', ['get', 'color']],
-          'line-width': ['case', ['get', 'isFlight'], 6, 4.5],
-          'line-opacity': isDark ? 0.28 : 0.16,
+          'line-width': ['case', ['get', 'isFlight'], 6.5, 4.8],
+          'line-opacity': isDark ? 0.32 : 0.16,
           'line-blur': 3,
         },
       });
@@ -724,83 +480,17 @@ export function OutingMapView({
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
           'line-color': ['case', ['get', 'isFlight'], isDark ? '#38bdf8' : '#0284c7', ['get', 'color']],
-          'line-width': 1.8,
-          'line-opacity': isDark ? 0.78 : 0.56,
+          'line-width': 1.9,
+          'line-opacity': isDark ? 0.82 : 0.58,
         },
       });
     }
 
-    // 4. Selected Outing Ghost Preview Track
-    const ghostSrc = map.getSource('ghost-route') as maplibregl.GeoJSONSource | undefined;
-    if (ghostSrc) {
-      ghostSrc.setData(staticMapGeo.ghostTrack);
-    } else {
-      map.addSource('ghost-route', { type: 'geojson', data: staticMapGeo.ghostTrack });
-      map.addLayer({
-        id: 'ghost-route-line',
-        type: 'line',
-        source: 'ghost-route',
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': isDark ? '#94a3b8' : '#64748b',
-          'line-width': 2.2,
-          'line-opacity': isDark ? 0.28 : 0.3,
-          'line-dasharray': [2.5, 2.5],
-        },
-      });
-    }
-
-    // 5. Animated Selected Outing Trajectory (updated at 60fps!)
-    const animSrc = map.getSource('anim-route') as maplibregl.GeoJSONSource | undefined;
-    if (!animSrc) {
-      map.addSource('anim-route', { type: 'geojson', data: EMPTY_FC });
-      map.addLayer({
-        id: 'anim-route-glow',
-        type: 'line',
-        source: 'anim-route',
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': ['case', ['get', 'isFlight'], '#38bdf8', '#14b8a6'],
-          'line-width': 9,
-          'line-opacity': isDark ? 0.5 : 0.32,
-          'line-blur': 4,
-        },
-      });
-      map.addLayer({
-        id: 'anim-route-core',
-        type: 'line',
-        source: 'anim-route',
-        filter: ['!', ['get', 'isFlight']],
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': ['get', 'color'],
-          'line-width': 3.6,
-          'line-opacity': 0.96,
-        },
-      });
-      map.addLayer({
-        id: 'anim-route-flight',
-        type: 'line',
-        source: 'anim-route',
-        filter: ['get', 'isFlight'],
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': isDark ? '#38bdf8' : '#0284c7',
-          'line-width': 3.4,
-          'line-opacity': 0.98,
-          'line-dasharray': [2.4, 2.0],
-        },
-      });
-    } else if (!activeTrack) {
-      animSrc.setData(EMPTY_FC);
-    }
-
-    // 6. Municipality Destination Bubbles
     const bubblesSrc = map.getSource('muni-bubbles') as maplibregl.GeoJSONSource | undefined;
     if (bubblesSrc) {
-      bubblesSrc.setData(staticMapGeo.bubbles);
+      bubblesSrc.setData(overviewGeo.bubbles);
     } else {
-      map.addSource('muni-bubbles', { type: 'geojson', data: staticMapGeo.bubbles });
+      map.addSource('muni-bubbles', { type: 'geojson', data: overviewGeo.bubbles });
       map.addLayer({
         id: 'muni-bubbles-halo',
         type: 'circle',
@@ -840,7 +530,6 @@ export function OutingMapView({
       });
     }
 
-    // 7. Home Base Marker
     const homeSrc = map.getSource('home-point') as maplibregl.GeoJSONSource | undefined;
     if (homeSrc) {
       homeSrc.setData(homePointGeo);
@@ -869,92 +558,31 @@ export function OutingMapView({
       });
     }
 
-    // 8. Animated Leading Marker Head (glowing pulse dot!)
-    const headSrc = map.getSource('anim-head') as maplibregl.GeoJSONSource | undefined;
-    if (!headSrc) {
-      map.addSource('anim-head', { type: 'geojson', data: EMPTY_FC });
-      map.addLayer({
-        id: 'anim-head-pulse',
-        type: 'circle',
-        source: 'anim-head',
-        paint: {
-          'circle-radius': 14,
-          'circle-color': ['case', ['get', 'isFlight'], '#38bdf8', '#f59e0b'],
-          'circle-opacity': 0.35,
-          'circle-blur': 0.55,
-        },
-      });
-      map.addLayer({
-        id: 'anim-head-core',
-        type: 'circle',
-        source: 'anim-head',
-        paint: {
-          'circle-radius': 6.5,
-          'circle-color': ['case', ['get', 'isFlight'], '#0284c7', '#f59e0b'],
-          'circle-stroke-color': '#ffffff',
-          'circle-stroke-width': 2.5,
-        },
-      });
-    } else if (!activeTrack) {
-      headSrc.setData(EMPTY_FC);
-    }
-
-    // Re-sync current animation frame immediately after a theme switch!
-    if (activeTrack) {
-      pushTrackFrameToMap(progressRef.current, true);
-    }
-
     const setVis = (id: string, visible: boolean) => {
       if (map.getLayer(id)) {
         map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
       }
     };
 
-    const isAnimatingTrip = activeTrack !== null;
     setVis('visited-munis-fill', showChoropleth);
     setVis('visited-munis-outline', showChoropleth);
-    setVis('home-ring-fill', showThresholdRing && !isAnimatingTrip);
-    setVis('home-ring-outline', showThresholdRing && !isAnimatingTrip);
-    setVis('overview-routes-glow', !isAnimatingTrip);
-    setVis('overview-routes-core', !isAnimatingTrip);
-    setVis('ghost-route-line', isAnimatingTrip);
-    setVis('anim-route-glow', isAnimatingTrip);
-    setVis('anim-route-core', isAnimatingTrip);
-    setVis('anim-route-flight', isAnimatingTrip);
-    setVis('anim-head-pulse', isAnimatingTrip);
-    setVis('anim-head-core', isAnimatingTrip);
+    setVis('home-ring-fill', showThresholdRing);
+    setVis('home-ring-outline', showThresholdRing);
   }, [
     styleLoadedTick,
     theme,
-    staticMapGeo,
+    overviewGeo,
     homeRingGeo,
     homePointGeo,
     showChoropleth,
     showThresholdRing,
-    activeTrack,
-    pushTrackFrameToMap,
   ]);
 
-  // Smooth camera framing when switching selected outing or period/threshold
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     popupRef.current?.remove();
-
-    if (activeTrack) {
-      const [[minLng, minLat], [maxLng, maxLat]] = activeTrack.bounds;
-      const b = new maplibregl.LngLatBounds([minLng, minLat], [maxLng, maxLat]);
-      if (!b.isEmpty()) {
-        map.fitBounds(b, {
-          padding: { top: 48, right: 48, bottom: 112, left: 48 },
-          maxZoom: 11.2,
-          duration: 850,
-        });
-      }
-      return;
-    }
-
     const b = new maplibregl.LngLatBounds();
     for (const m of outingAreas) {
       b.extend([m.center.lng, m.center.lat]);
@@ -967,43 +595,23 @@ export function OutingMapView({
     } else if (homeBase) {
       map.flyTo({ center: [homeBase.lng, homeBase.lat], zoom: 9.2, duration: 650 });
     }
-  }, [activeTrack, outingAreas, homeBase]);
-
-  const handleTogglePlay = () => {
-    if (!activeTrack) return;
-    if (isPlaying) {
-      isPlayingRef.current = false;
-      setIsPlaying(false);
-    } else {
-      if (progressRef.current >= 0.995) {
-        progressRef.current = 0;
-        pushTrackFrameToMap(0, true);
-      }
-      isPlayingRef.current = true;
-      setIsPlaying(true);
-    }
-  };
-
-  const handleReplay = () => {
-    if (!activeTrack) return;
-    progressRef.current = 0;
-    pushTrackFrameToMap(0, true);
-    isPlayingRef.current = true;
-    setIsPlaying(true);
-  };
-
-  const handleScrub = (rawVal: number) => {
-    const t = Math.max(0, Math.min(1, rawVal / 1000));
-    isPlayingRef.current = false;
-    setIsPlaying(false);
-    progressRef.current = t;
-    pushTrackFrameToMap(t, true);
-  };
+  }, [outingAreas, homeBase]);
 
   return (
-    <section className="map-stage outing-map-stage" aria-label="おでかけ軌跡マップ">
+    <section className="map-stage outing-map-stage" aria-label="おでかけ全体マップ">
       <div className="map-toolbar">
         <div className="chip-group" role="group" aria-label="マップ表示設定">
+          {trips.length > 0 && (
+            <button
+              id="btn-play-period-cinema"
+              type="button"
+              className="btn btn-primary btn-sm period-play-cta"
+              onClick={onPlayPeriodTrack}
+            >
+              <Play size={13} aria-hidden="true" />
+              {periodPlayLabel}
+            </button>
+          )}
           <button
             id="map-toggle-choro"
             type="button"
@@ -1013,31 +621,17 @@ export function OutingMapView({
             <Sparkles size={14} aria-hidden="true" />
             市区町村ハイライト
           </button>
-          {!selectedTrip && (
-            <button
-              id="map-toggle-ring"
-              type="button"
-              className={`filter-chip ${showThresholdRing ? 'active' : ''}`}
-              onClick={() => setShowThresholdRing((v) => !v)}
-            >
-              自宅から{thresholdKm}km圏
-            </button>
-          )}
+          <button
+            id="map-toggle-ring"
+            type="button"
+            className={`filter-chip ${showThresholdRing ? 'active' : ''}`}
+            onClick={() => setShowThresholdRing((v) => !v)}
+          >
+            自宅から{thresholdKm}km圏
+          </button>
         </div>
 
         <div className="segmented" role="tablist" aria-label="地図スタイル">
-          <button
-            id="map-theme-light"
-            type="button"
-            role="tab"
-            aria-selected={theme === 'light'}
-            className={`segmented-btn ${theme === 'light' ? 'active' : ''}`}
-            style={{ padding: '4px 10px', minHeight: 28, fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-            onClick={() => setTheme('light')}
-          >
-            <Sun size={12} aria-hidden="true" />
-            ライト
-          </button>
           <button
             id="map-theme-dark"
             type="button"
@@ -1049,6 +643,18 @@ export function OutingMapView({
           >
             <Moon size={12} aria-hidden="true" />
             ナイト
+          </button>
+          <button
+            id="map-theme-light"
+            type="button"
+            role="tab"
+            aria-selected={theme === 'light'}
+            className={`segmented-btn ${theme === 'light' ? 'active' : ''}`}
+            style={{ padding: '4px 10px', minHeight: 28, fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            onClick={() => setTheme('light')}
+          >
+            <Sun size={12} aria-hidden="true" />
+            ライト
           </button>
           <button
             id="map-theme-detail"
@@ -1077,91 +683,10 @@ export function OutingMapView({
             className="modern-map-canvas"
           />
         )}
-
-        {/* Floating Trajectory Animation Playback HUD when an outing card is selected */}
-        {selectedTrip && activeTrack && (
-          <div className="playback-hud" role="region" aria-label="移動軌跡アニメーション操作">
-            <div className="playback-hud-top">
-              <div style={{ minWidth: 0 }}>
-                <div className="playback-hud-title">{selectedTrip.title}</div>
-                <div className="playback-hud-sub tabular">
-                  <span className="live-dot" aria-hidden="true" />
-                  <span>{hudAreaLabel || selectedTrip.municipalities[0]?.fullLabel || '移動中'}</span>
-                  {hudTimeMs > 0 && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>{formatMonthDayTime(hudTimeMs)}</span>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <button
-                id="btn-close-animation"
-                type="button"
-                className="playback-close-btn"
-                title="全体表示に戻る"
-                aria-label="全体表示に戻る"
-                onClick={onClearSelectedTrip}
-              >
-                <X size={15} aria-hidden="true" />
-                <span>全体へ</span>
-              </button>
-            </div>
-
-            <div className="playback-controls">
-              <button
-                id="btn-anim-play-pause"
-                type="button"
-                className="playback-icon-btn primary"
-                aria-label={isPlaying ? '一時停止' : '再生'}
-                onClick={handleTogglePlay}
-              >
-                {isPlaying ? <Pause size={15} aria-hidden="true" /> : <Play size={15} aria-hidden="true" />}
-              </button>
-
-              <button
-                id="btn-anim-replay"
-                type="button"
-                className="playback-icon-btn"
-                title="最初から再生"
-                aria-label="最初から再生"
-                onClick={handleReplay}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-              </button>
-
-              <input
-                id="anim-progress-slider"
-                type="range"
-                className="playback-slider"
-                aria-label="移動軌跡の再生位置"
-                min={0}
-                max={1000}
-                value={Math.round(hudProgress * 1000)}
-                onChange={(e) => handleScrub(Number(e.target.value))}
-              />
-
-              <button
-                id="btn-anim-speed"
-                type="button"
-                className="playback-speed-btn tabular"
-                title="再生速度を切り替え"
-                onClick={() => setSpeed((s) => (s === 1 ? 2 : 1))}
-              >
-                {speed}x
-              </button>
-            </div>
-          </div>
-        )}
       </div>
 
       <div className="spot-detail-bar" style={{ fontSize: '0.75rem', color: 'var(--ink-muted)' }}>
-        <span>
-          {selectedTrip
-            ? `軌跡アニメーション中: ${formatDateRangeJP(selectedTrip.startDate, selectedTrip.endDate)}（スライダーで好きな時点へ移動可）`
-            : 'おでかけカードを選択すると、地図上で移動軌跡をアニメーション再生します'}
-        </span>
+        <span>おでかけカードを選ぶか「{periodPlayLabel}」を押すと、全画面で光る軌跡を再生＆動画保存できます</span>
         <span>地図: OpenStreetMap / 行政区域: 国土数値情報</span>
       </div>
     </section>
