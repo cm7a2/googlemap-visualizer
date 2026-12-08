@@ -8,6 +8,7 @@ import {
   detectHomeBase,
   detectWorkBases,
 } from '../analytics';
+import { buildCinemaCameraPlan, sampleCinemaCamera } from '../cinemaCamera';
 import { computeStableCalloutPlacements } from '../cinemaCanvasRenderer';
 import { parseLatLng } from '../geo';
 import { getMunicipalityBounds, lookupMunicipality } from '../municipalityLookup';
@@ -649,5 +650,48 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
       expect(tMaxLng).toBeGreaterThanOrEqual(mb![1][0]);
       expect(tMaxLat).toBeGreaterThanOrEqual(mb![1][1]);
     }
+  });
+
+  it('choreographs 3-phase cinema camera (overview -> smooth zoomed follow -> overview) and keeps full-year tail compact', () => {
+    const sample = buildSampleTimelineJson();
+    const parsed = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
+    const home = detectHomeBase(parsed);
+    const all50 = detectAllTrips(parsed, home, 50, {});
+    const trips2025 = all50.filter((t) => t.startDate.startsWith('2025'));
+    const yearTrack = buildPeriodOutingTrack(trips2025, home, '2025年のおでかけ軌跡')!;
+
+    // Comet tail must stay bounded (<= 28 vertices) for smooth 60fps rendering on full-year tracks
+    const midFrame = sampleCinemaFrame(yearTrack, 0.55);
+    expect(midFrame.tailCoords.length).toBeLessThanOrEqual(28);
+    expect(midFrame.tailCoords.length).toBeGreaterThanOrEqual(2);
+
+    const overview = { lng: 136.5, lat: 34.5, zoom: 5.0, pitch: 38, bearing: -6 };
+    const plan = buildCinemaCameraPlan(yearTrack, overview);
+
+    // Phase 1: Opening shows exact full overview
+    const start = sampleCinemaCamera(plan, 0);
+    expect(start.phase).toBe('opening');
+    expect(start.routeProgress).toBe(0);
+    expect(start.pose).toEqual(overview);
+
+    // Phase 2: Mid-journey smoothly zooms in to follow the moving beam
+    const mid = sampleCinemaCamera(plan, 0.48);
+    expect(mid.phase).toBe('follow');
+    expect(mid.pose.zoom).toBeGreaterThan(overview.zoom + 0.5);
+
+    // Smoothness check: adjacent 1% timeline steps must never whip/jump sharply in zoom
+    let maxZoomStep = 0;
+    for (let k = 1; k <= 100; k++) {
+      const a = sampleCinemaCamera(plan, (k - 1) / 100);
+      const b = sampleCinemaCamera(plan, k / 100);
+      maxZoomStep = Math.max(maxZoomStep, Math.abs(b.pose.zoom - a.pose.zoom));
+    }
+    expect(maxZoomStep).toBeLessThan(0.5);
+
+    // Phase 3: Closing cleanly pulls back to exact full overview
+    const end = sampleCinemaCamera(plan, 1);
+    expect(end.phase).toBe('closing');
+    expect(end.routeProgress).toBe(1);
+    expect(end.pose).toEqual(overview);
   });
 });

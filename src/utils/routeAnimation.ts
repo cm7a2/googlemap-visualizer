@@ -220,14 +220,15 @@ function dedupeCoords(coords: [number, number][], minGapDeg = 0.0008): [number, 
  */
 export function smoothPolylineCatmullRom(
   input: [number, number][],
-  subdivisionsPerSeg = 8
+  subdivisionsPerSeg = 8,
+  maxControlPoints = 60
 ): [number, number][] {
   const pts = dedupeCoords(input, 0.001);
   if (pts.length <= 2) {
     if (pts.length < 2) return pts;
     // Subdivide straight segment slightly with gentle curve feel for ultra-smooth sampling
     const out: [number, number][] = [];
-    const steps = Math.max(8, subdivisionsPerSeg);
+    const steps = Math.max(6, subdivisionsPerSeg);
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       out.push([
@@ -240,10 +241,10 @@ export function smoothPolylineCatmullRom(
 
   // Cap control points if huge GPS path to keep smoothing crisp and fast
   let ctrl = pts;
-  if (ctrl.length > 60) {
-    const step = (ctrl.length - 1) / 59;
+  if (ctrl.length > maxControlPoints) {
+    const step = (ctrl.length - 1) / (maxControlPoints - 1);
     const sampled: [number, number][] = [];
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < maxControlPoints; i++) {
       sampled.push(ctrl[Math.min(ctrl.length - 1, Math.round(i * step))]);
     }
     ctrl = sampled;
@@ -483,7 +484,8 @@ function dedupeAndCleanActivities(activities: ActivityRecord[]): ActivityRecord[
  */
 function extractRawLegsForTrip(
   trip: DetectedTrip,
-  homeBase: HomeBaseInfo | null
+  homeBase: HomeBaseInfo | null,
+  compactMode = false
 ): RawLeg[] {
   const allPathPoints: PathPoint[] = [];
   for (const seg of trip.paths) {
@@ -492,6 +494,10 @@ function extractRawLegsForTrip(
     }
   }
   allPathPoints.sort((a, b) => a.timeMs - b.timeMs);
+
+  const subDiv = compactMode ? 3 : 8;
+  const maxCtrl = compactMode ? 20 : 60;
+  const arcSteps = compactMode ? 26 : 52;
 
   const rawLegs: RawLeg[] = [];
   const sortedActs = dedupeAndCleanActivities(trip.activities);
@@ -503,24 +509,28 @@ function extractRawLegsForTrip(
 
     let coords: [number, number][];
     if (act.mode === 'flight') {
-      coords = buildCurvedArc(act.start, act.end, 52);
+      coords = buildCurvedArc(act.start, act.end, arcSteps);
     } else if (act.waypoints && act.waypoints.length >= 2) {
       const sanitized = sanitizeLegWaypoints(act.start, act.waypoints, act.end, act.mode);
-      coords = smoothPolylineCatmullRom(sanitized);
+      coords = smoothPolylineCatmullRom(sanitized, subDiv, maxCtrl);
     } else {
       const matching = allPathPoints.filter(
         (p) => p.timeMs >= act.startMs - 5 * 60_000 && p.timeMs <= act.endMs + 5 * 60_000
       );
       if (matching.length >= 2) {
         const sanitized = sanitizeLegWaypoints(act.start, matching, act.end, act.mode);
-        coords = smoothPolylineCatmullRom(sanitized);
+        coords = smoothPolylineCatmullRom(sanitized, subDiv, maxCtrl);
       } else if (directKm > 350 && act.mode === 'other') {
-        coords = buildCurvedArc(act.start, act.end, 44);
+        coords = buildCurvedArc(act.start, act.end, Math.min(arcSteps, 44));
       } else {
-        coords = smoothPolylineCatmullRom([
-          [act.start.lng, act.start.lat],
-          [act.end.lng, act.end.lat],
-        ]);
+        coords = smoothPolylineCatmullRom(
+          [
+            [act.start.lng, act.start.lat],
+            [act.end.lng, act.end.lat],
+          ],
+          subDiv,
+          maxCtrl
+        );
       }
     }
 
@@ -557,11 +567,15 @@ function extractRawLegsForTrip(
       const isFlight = km > 450;
       rawLegs.push({
         coords: isFlight
-          ? buildCurvedArc(a, b, 48)
-          : smoothPolylineCatmullRom([
-              [a.lng, a.lat],
-              [b.lng, b.lat],
-            ]),
+          ? buildCurvedArc(a, b, arcSteps)
+          : smoothPolylineCatmullRom(
+              [
+                [a.lng, a.lat],
+                [b.lng, b.lat],
+              ],
+              subDiv,
+              maxCtrl
+            ),
         startMs: a.timeMs,
         endMs: Math.max(b.timeMs, a.timeMs + 60_000),
         mode: isFlight ? 'flight' : 'car',
@@ -807,7 +821,7 @@ export function buildPeriodOutingTrack(
   const muniMap = new Map<string, TripMunicipalitySummary>();
 
   for (const trip of chronological) {
-    const tripLegs = extractRawLegsForTrip(trip, homeBase);
+    const tripLegs = extractRawLegsForTrip(trip, homeBase, chronological.length >= 3);
     for (const leg of tripLegs) {
       allRawLegs.push(leg);
     }
@@ -1004,9 +1018,19 @@ export function sampleCinemaFrame(
     };
   });
 
+  let finalTailCoords = tailCoords;
+  if (tailCoords.length > 28) {
+    const maxPts = 28;
+    const step = (tailCoords.length - 1) / (maxPts - 1);
+    finalTailCoords = new Array<[number, number]>(maxPts);
+    for (let i = 0; i < maxPts; i++) {
+      finalTailCoords[i] = tailCoords[Math.min(tailCoords.length - 1, Math.round(i * step))];
+    }
+  }
+
   return {
     completedLegs,
-    tailCoords,
+    tailCoords: finalTailCoords,
     headPoint,
     headColor,
     headGlowColor,

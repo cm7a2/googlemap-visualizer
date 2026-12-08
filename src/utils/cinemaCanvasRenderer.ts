@@ -29,22 +29,6 @@ export function formatCinemaDistanceKm(km: number): string {
   return `${km.toFixed(1)} km`;
 }
 
-function drawPolylinePath(
-  ctx: CanvasRenderingContext2D,
-  coords: [number, number][],
-  project: ProjectFn
-): void {
-  if (coords.length < 2) return;
-  ctx.beginPath();
-  const first = project(coords[0]);
-  ctx.moveTo(first.x, first.y);
-  for (let i = 1; i < coords.length; i++) {
-    const p = project(coords[i]);
-    ctx.lineTo(p.x, p.y);
-  }
-  ctx.stroke();
-}
-
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -246,6 +230,56 @@ export function computeStableCalloutPlacements<
   return placements;
 }
 
+export interface FixedCalloutOffset {
+  dx: number;
+  dy: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Computes each stop's permanent relative callout offset `(dx, dy)` from its pin
+ * at the full-overview camera so labels NEVER flip sides or jump during dynamic zoom/pan!
+ */
+export function buildFixedCalloutOffsets<
+  TStop extends {
+    code: string;
+    shortLabel: string;
+    isOvernight: boolean;
+    durationMin: number;
+  },
+>({
+  stops,
+  width,
+  height,
+  scaleFactor = 1,
+  measureTextWidth,
+}: {
+  stops: CalloutCandidate<TStop>[];
+  width: number;
+  height: number;
+  scaleFactor?: number;
+  measureTextWidth: (label: string) => number;
+}): Map<string, FixedCalloutOffset> {
+  const placements = computeStableCalloutPlacements({
+    stops,
+    width,
+    height,
+    scaleFactor,
+    measureTextWidth,
+  });
+  const map = new Map<string, FixedCalloutOffset>();
+  for (const { stop, pt, box } of placements) {
+    map.set(stop.code, {
+      dx: box.x - pt.x,
+      dy: box.y - pt.y,
+      w: box.w,
+      h: box.h,
+    });
+  }
+  return map;
+}
+
 export interface DrawTrajectoryOptions {
   ctx: CanvasRenderingContext2D;
   width: number;
@@ -257,12 +291,76 @@ export interface DrawTrajectoryOptions {
   isDark: boolean;
   clockMs: number;
   scaleFactor?: number;
+  fixedCalloutOffsets?: Map<string, FixedCalloutOffset>;
+}
+
+/**
+ * Projects a geographic polyline ONCE into a flat `[x0, y0, x1, y1, ...]` screen buffer,
+ * simplifying consecutive sub-pixel vertices (< 1.5px apart) and culling completely off-screen legs.
+ */
+function projectAndSimplifyPolyline(
+  coords: [number, number][],
+  project: ProjectFn,
+  width: number,
+  height: number,
+  minStepSq = 2.25
+): number[] | null {
+  const len = coords.length;
+  if (len < 2) return null;
+
+  const margin = 48;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  const pts: number[] = [];
+  const first = project(coords[0]);
+  pts.push(first.x, first.y);
+  minX = maxX = first.x;
+  minY = maxY = first.y;
+  let prevX = first.x;
+  let prevY = first.y;
+
+  for (let i = 1; i < len - 1; i++) {
+    const p = project(coords[i]);
+    const dx = p.x - prevX;
+    const dy = p.y - prevY;
+    if (dx * dx + dy * dy < minStepSq) continue;
+    pts.push(p.x, p.y);
+    prevX = p.x;
+    prevY = p.y;
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  const last = project(coords[len - 1]);
+  pts.push(last.x, last.y);
+  if (last.x < minX) minX = last.x;
+  if (last.x > maxX) maxX = last.x;
+  if (last.y < minY) minY = last.y;
+  if (last.y > maxY) maxY = last.y;
+
+  if (maxX < -margin || minX > width + margin || maxY < -margin || minY > height + margin) {
+    return null;
+  }
+  return pts;
+}
+
+function appendFlatPolyline(ctx: CanvasRenderingContext2D, pts: number[]): void {
+  if (pts.length < 4) return;
+  ctx.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) {
+    ctx.lineTo(pts[i], pts[i + 1]);
+  }
 }
 
 /**
  * Renders the glowing, cinema-grade luminous trajectory, blazing comet tail,
  * pulsing starburst head orb, home beacon, and municipality arrival ripples
- * onto any 2D canvas (both live fullscreen overlay and Instagram video compositor).
+ * onto any 2D canvas with zero per-leg shadowBlur for locked 60fps even on full-year tracks.
  */
 export function drawGlowingTrajectory({
   ctx,
@@ -275,6 +373,7 @@ export function drawGlowingTrajectory({
   isDark,
   clockMs,
   scaleFactor = 1,
+  fixedCalloutOffsets,
 }: DrawTrajectoryOptions): void {
   const s = scaleFactor;
 
@@ -282,66 +381,113 @@ export function drawGlowingTrajectory({
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // 1. Subtle constellation ghost preview of the entire route
+  // 1. Subtle constellation ghost preview of the entire route (single batched stroke!)
   ctx.save();
   ctx.setLineDash([4 * s, 6 * s]);
-  ctx.lineWidth = 1.6 * s;
+  ctx.lineWidth = 1.5 * s;
   ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.22)' : 'rgba(15, 118, 110, 0.22)';
+  ctx.beginPath();
+  const ghostMinStepSq = track.isPeriodTrack ? 6.25 : 2.25;
   for (const leg of track.legs) {
-    drawPolylinePath(ctx, leg.coords, project);
+    const pts = projectAndSimplifyPolyline(leg.coords, project, width, height, ghostMinStepSq);
+    if (pts) appendFlatPolyline(ctx, pts);
   }
+  ctx.stroke();
   ctx.restore();
 
-  // 2. Persistent completed glowing route beam
-  ctx.save();
-  if (isDark) {
-    ctx.globalCompositeOperation = 'lighter';
-  }
-  for (const leg of frame.completedLegs) {
-    if (leg.coords.length < 2) continue;
-
-    // Pass A: Soft atmospheric bloom
-    ctx.save();
-    ctx.strokeStyle = isDark ? leg.glowColor : leg.glowColor;
-    ctx.globalAlpha = isDark ? 0.34 : 0.26;
-    ctx.lineWidth = (leg.isFlight ? 11 : 9.5) * s;
-    ctx.shadowColor = leg.glowColor;
-    ctx.shadowBlur = 16 * s;
-    drawPolylinePath(ctx, leg.coords, project);
-    ctx.restore();
-
-    // Pass B: Vivid mid-beam
-    ctx.save();
-    ctx.strokeStyle = isDark ? leg.color : leg.glowColor;
-    ctx.globalAlpha = isDark ? 0.85 : 0.88;
-    ctx.lineWidth = (leg.isFlight ? 3.2 : 3.0) * s;
-    if (leg.isFlight) {
-      ctx.setLineDash([7 * s, 4 * s]);
+  // 2. Persistent completed glowing route beam — projected ONCE and batched by color (ZERO shadowBlur!)
+  if (frame.completedLegs.length > 0) {
+    interface ProjectedBatch {
+      color: string;
+      glowColor: string;
+      isFlight: boolean;
+      polylines: number[][];
     }
-    drawPolylinePath(ctx, leg.coords, project);
-    ctx.restore();
+    const batches = new Map<string, ProjectedBatch>();
+    const allCompletedPolylines: number[][] = [];
+    const activeMinStepSq = track.isPeriodTrack ? 4.0 : 2.25;
 
-    // Pass C: Crisp luminous inner filament
-    ctx.save();
-    ctx.strokeStyle = '#ffffff';
-    ctx.globalAlpha = isDark ? 0.55 : 0.65;
-    ctx.lineWidth = 1.15 * s;
-    drawPolylinePath(ctx, leg.coords, project);
-    ctx.restore();
+    for (const leg of frame.completedLegs) {
+      if (leg.coords.length < 2) continue;
+      const pts = projectAndSimplifyPolyline(leg.coords, project, width, height, activeMinStepSq);
+      if (!pts) continue;
+      allCompletedPolylines.push(pts);
+      const bKey = `${leg.glowColor}|${leg.color}|${leg.isFlight ? 1 : 0}`;
+      let batch = batches.get(bKey);
+      if (!batch) {
+        batch = {
+          color: leg.color,
+          glowColor: leg.glowColor,
+          isFlight: leg.isFlight,
+          polylines: [],
+        };
+        batches.set(bKey, batch);
+      }
+      batch.polylines.push(pts);
+    }
+
+    if (allCompletedPolylines.length > 0) {
+      ctx.save();
+      if (isDark) {
+        ctx.globalCompositeOperation = 'lighter';
+      }
+
+      for (const batch of batches.values()) {
+        // Pass A1: Wide atmospheric neon bloom (pure fast stroke — zero Gaussian shadowBlur!)
+        ctx.save();
+        ctx.strokeStyle = batch.glowColor;
+        ctx.globalAlpha = isDark ? 0.16 : 0.13;
+        ctx.lineWidth = (batch.isFlight ? 13 : 11.5) * s;
+        ctx.beginPath();
+        for (const pts of batch.polylines) appendFlatPolyline(ctx, pts);
+        ctx.stroke();
+
+        // Pass A2: Tighter luminous halo
+        ctx.globalAlpha = isDark ? 0.3 : 0.24;
+        ctx.lineWidth = (batch.isFlight ? 7 : 6.2) * s;
+        ctx.stroke();
+        ctx.restore();
+
+        // Pass B: Vivid mid-beam
+        ctx.save();
+        ctx.strokeStyle = isDark ? batch.color : batch.glowColor;
+        ctx.globalAlpha = isDark ? 0.88 : 0.9;
+        ctx.lineWidth = (batch.isFlight ? 3.1 : 2.9) * s;
+        if (batch.isFlight) {
+          ctx.setLineDash([7 * s, 4 * s]);
+        }
+        ctx.beginPath();
+        for (const pts of batch.polylines) appendFlatPolyline(ctx, pts);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Pass C: Crisp luminous inner white filament (ONE single batched stroke across all legs!)
+      ctx.save();
+      ctx.strokeStyle = '#ffffff';
+      ctx.globalAlpha = isDark ? 0.56 : 0.65;
+      ctx.lineWidth = 1.15 * s;
+      ctx.beginPath();
+      for (const pts of allCompletedPolylines) appendFlatPolyline(ctx, pts);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.restore();
+    }
   }
-  ctx.restore();
 
-  // 3. Blazing Comet Tail immediately behind the moving light orb
+  // 3. Blazing Comet Tail immediately behind the moving light orb (pre-capped <= 28 segs, single projection!)
   if (frame.tailCoords.length >= 2) {
+    const projectedTail = frame.tailCoords.map((c) => project(c));
     ctx.save();
     if (isDark) {
       ctx.globalCompositeOperation = 'lighter';
     }
-    const totalSegs = frame.tailCoords.length - 1;
+    const totalSegs = projectedTail.length - 1;
     for (let i = 0; i < totalSegs; i++) {
-      const ratio = (i + 1) / totalSegs; // 0 (tail end) -> 1 (right behind orb)
-      const p0 = project(frame.tailCoords[i]);
-      const p1 = project(frame.tailCoords[i + 1]);
+      const ratio = (i + 1) / totalSegs;
+      const p0 = projectedTail[i];
+      const p1 = projectedTail[i + 1];
 
       // Outer luminous streak
       ctx.beginPath();
@@ -367,20 +513,22 @@ export function drawGlowingTrajectory({
   // 4. Home Base subtle beacon
   if (homeBase) {
     const hp = project([homeBase.lng, homeBase.lat]);
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(hp.x, hp.y, 7.5 * s, 0, Math.PI * 2);
-    ctx.fillStyle = isDark ? 'rgba(248, 250, 252, 0.2)' : 'rgba(15, 23, 42, 0.16)';
-    ctx.fill();
+    if (hp.x >= -24 && hp.x <= width + 24 && hp.y >= -24 && hp.y <= height + 24) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(hp.x, hp.y, 7.5 * s, 0, Math.PI * 2);
+      ctx.fillStyle = isDark ? 'rgba(248, 250, 252, 0.2)' : 'rgba(15, 23, 42, 0.16)';
+      ctx.fill();
 
-    ctx.beginPath();
-    ctx.arc(hp.x, hp.y, 4 * s, 0, Math.PI * 2);
-    ctx.fillStyle = isDark ? '#f8fafc' : '#1c242b';
-    ctx.strokeStyle = isDark ? '#2dd4bf' : '#ffffff';
-    ctx.lineWidth = 1.8 * s;
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
+      ctx.beginPath();
+      ctx.arc(hp.x, hp.y, 4 * s, 0, Math.PI * 2);
+      ctx.fillStyle = isDark ? '#f8fafc' : '#1c242b';
+      ctx.strokeStyle = isDark ? '#2dd4bf' : '#ffffff';
+      ctx.lineWidth = 1.8 * s;
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   // 5. Municipality Stops (Orange pins for overnight stays, Teal/Sky for day visits) + Arrival Ripples
@@ -390,8 +538,9 @@ export function drawGlowingTrajectory({
   }));
 
   for (const { stop, pt } of projectedStops) {
+    if (pt.x < -40 || pt.x > width + 40 || pt.y < -40 || pt.y > height + 40) continue;
+
     if (!stop.reached) {
-      // Dormant destination dot (subtle orange tint if overnight, muted slate/teal otherwise)
       ctx.save();
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, (stop.isOvernight ? 4.0 : 3.2) * s, 0, Math.PI * 2);
@@ -416,7 +565,7 @@ export function drawGlowingTrajectory({
         ? '#14b8a6'
         : '#38bdf8';
 
-    // Expanding light rings on arrival!
+    // Expanding light rings on arrival
     if (stop.rippleProgress >= 0 && stop.rippleProgress <= 1.0) {
       ctx.save();
       if (isDark) ctx.globalCompositeOperation = 'lighter';
@@ -468,19 +617,40 @@ export function drawGlowingTrajectory({
   }
 
   // 5b. Stable Leader-Line Callout Bubbles:
-  // Pre-solve layout across ALL visible stops (regardless of reached state!) so every callout
-  // receives a permanent collision-free position and NEVER jumps or shifts mid-animation.
+  // If pre-solved overview relative offsets (`fixedCalloutOffsets`) are provided, each reached stop
+  // stays locked to its exact side/angle even while the camera zooms & pans (0 flipping!).
   const fontSize = Math.max(10, Math.round((width < 460 ? 10.5 : 11.5) * s));
   ctx.save();
   ctx.font = `600 ${fontSize}px "Noto Sans JP", "Plus Jakarta Sans", sans-serif`;
 
-  const placements = computeStableCalloutPlacements({
-    stops: projectedStops,
-    width,
-    height,
-    scaleFactor: s,
-    measureTextWidth: (label) => ctx.measureText(label).width,
-  });
+  let placements: CalloutPlacement<(typeof projectedStops)[number]['stop']>[];
+  if (fixedCalloutOffsets && fixedCalloutOffsets.size > 0) {
+    const edgePadX = 10 * s;
+    const edgePadTop = 12 * s;
+    const edgePadBottom = Math.min(height * 0.2, 84 * s);
+    placements = [];
+    for (const { stop, pt } of projectedStops) {
+      if (!stop.reached) continue;
+      if (pt.x < -12 || pt.x > width + 12 || pt.y < -12 || pt.y > height + 12) continue;
+      const off = fixedCalloutOffsets.get(stop.code);
+      if (!off) continue;
+      const bx = Math.max(edgePadX, Math.min(width - edgePadX - off.w, pt.x + off.dx));
+      const by = Math.max(edgePadTop, Math.min(height - edgePadBottom - off.h, pt.y + off.dy));
+      placements.push({
+        stop,
+        pt,
+        box: { x: bx, y: by, w: off.w, h: off.h },
+      });
+    }
+  } else {
+    placements = computeStableCalloutPlacements({
+      stops: projectedStops,
+      width,
+      height,
+      scaleFactor: s,
+      measureTextWidth: (label) => ctx.measureText(label).width,
+    });
+  }
 
   const padX = 7 * s;
   for (const { stop, pt, box } of placements) {
@@ -496,14 +666,11 @@ export function drawGlowingTrajectory({
         ? '#2dd4bf'
         : '#38bdf8';
 
-    // Nearest anchor point on the callout box border to draw a clean leader line
     const anchorX = Math.max(box.x + 6 * s, Math.min(box.x + box.w - 6 * s, pt.x));
     const anchorY = Math.max(box.y + 4 * s, Math.min(box.y + box.h - 4 * s, pt.y));
-    // Subtle angled elbow for editorial cartographic polish
     const elbowX = pt.x + (anchorX - pt.x) * 0.45;
     const elbowY = anchorY;
 
-    // Start leader line cleanly just outside the pin circle so the orange/teal pin core stays sharp
     const pinR = (stop.isOvernight ? 6.8 : 5.5) * s;
     const dEx = elbowX - pt.x;
     const dEy = elbowY - pt.y;
@@ -511,7 +678,7 @@ export function drawGlowingTrajectory({
     const startX = dELen > pinR ? pt.x + (dEx / dELen) * pinR : pt.x;
     const startY = dELen > pinR ? pt.y + (dEy / dELen) * pinR : pt.y;
 
-    // 1. Leader line (subtle dark shadow + crisp colored stroke)
+    // 1. Leader line
     ctx.save();
     ctx.globalAlpha = fadeAlpha;
     ctx.beginPath();
@@ -532,25 +699,21 @@ export function drawGlowingTrajectory({
     ctx.stroke();
     ctx.restore();
 
-    // 2. Callout bubble pill
+    // 2. Callout bubble pill (crisp border, zero shadowBlur for 60fps smoothness!)
     ctx.save();
     ctx.globalAlpha = fadeAlpha;
     drawRoundedRect(ctx, box.x, box.y, box.w, box.h, 9 * s);
-    ctx.fillStyle = isDark ? 'rgba(10, 17, 30, 0.88)' : 'rgba(255, 255, 255, 0.94)';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
-    ctx.shadowBlur = 8 * s;
+    ctx.fillStyle = isDark ? 'rgba(10, 17, 30, 0.9)' : 'rgba(255, 255, 255, 0.95)';
     ctx.fill();
-    ctx.shadowBlur = 0;
 
     ctx.strokeStyle = stop.isOvernight
-      ? 'rgba(251, 146, 60, 0.85)'
+      ? 'rgba(251, 146, 60, 0.88)'
       : isDark
-        ? 'rgba(45, 212, 191, 0.55)'
-        : 'rgba(15, 118, 110, 0.42)';
+        ? 'rgba(45, 212, 191, 0.58)'
+        : 'rgba(15, 118, 110, 0.45)';
     ctx.lineWidth = (stop.isOvernight ? 1.35 : 1.05) * s;
     ctx.stroke();
 
-    // Colored indicator dot inside callout (orange = overnight stay, teal/sky = day visit)
     const dotX = box.x + padX + 3.2 * s;
     const dotY = box.y + box.h / 2;
     ctx.beginPath();
@@ -558,7 +721,6 @@ export function drawGlowingTrajectory({
     ctx.fillStyle = accentColor;
     ctx.fill();
 
-    // Label text
     ctx.fillStyle = isDark ? '#f8fafc' : '#1c242b';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
@@ -577,7 +739,6 @@ export function drawGlowingTrajectory({
     ctx.globalCompositeOperation = 'lighter';
   }
 
-  // Outer radiant halo
   const haloR = 30 * s * pulse;
   const outerGrad = ctx.createRadialGradient(head.x, head.y, 1 * s, head.x, head.y, haloR);
   outerGrad.addColorStop(0, '#ffffff');
@@ -590,7 +751,6 @@ export function drawGlowingTrajectory({
   ctx.arc(head.x, head.y, haloR, 0, Math.PI * 2);
   ctx.fill();
 
-  // Subtle 4-point cinema lens flare cross
   const flareLen = 17 * s * pulse;
   ctx.strokeStyle = '#ffffff';
   ctx.globalAlpha = isDark ? 0.72 : 0.6;
@@ -602,13 +762,10 @@ export function drawGlowingTrajectory({
   ctx.lineTo(head.x, head.y + flareLen);
   ctx.stroke();
 
-  // White-hot incandescent core
   ctx.globalAlpha = 1;
   ctx.beginPath();
-  ctx.arc(head.x, head.y, 4.8 * s, 0, Math.PI * 2);
+  ctx.arc(head.x, head.y, 5.2 * s, 0, Math.PI * 2);
   ctx.fillStyle = '#ffffff';
-  ctx.shadowColor = '#ffffff';
-  ctx.shadowBlur = 12 * s;
   ctx.fill();
   ctx.restore();
 

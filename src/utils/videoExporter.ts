@@ -1,6 +1,16 @@
 import type * as maplibregl from 'maplibre-gl';
 import type { LatLng } from '../types/timeline';
-import { drawGlowingTrajectory, drawVideoHudOverlay } from './cinemaCanvasRenderer';
+import {
+  buildCinemaCameraPlan,
+  sampleCinemaCamera,
+  type CameraPose,
+} from './cinemaCamera';
+import {
+  buildFixedCalloutOffsets,
+  drawGlowingTrajectory,
+  drawVideoHudOverlay,
+  type FixedCalloutOffset,
+} from './cinemaCanvasRenderer';
 import { sampleCinemaFrame, type AnimatedOutingTrack } from './routeAnimation';
 
 export type VideoAspectId = 'reels' | 'square' | 'wide';
@@ -122,6 +132,37 @@ function waitForMapFrame(map: maplibregl.Map, maxMs = 500): Promise<void> {
     });
     map.triggerRepaint();
   });
+}
+
+function waitForMapRender(map: maplibregl.Map, maxMs = 45): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    const timer = window.setTimeout(finish, maxMs);
+    map.once('render', () => {
+      window.clearTimeout(timer);
+      finish();
+    });
+  });
+}
+
+function nextAnimationFrame(): Promise<number> {
+  return new Promise((resolve) => requestAnimationFrame(resolve));
+}
+
+function poseChanged(a: CameraPose | null, b: CameraPose): boolean {
+  if (!a) return true;
+  return (
+    Math.abs(a.lng - b.lng) > 1e-6 ||
+    Math.abs(a.lat - b.lat) > 1e-6 ||
+    Math.abs(a.zoom - b.zoom) > 1e-4 ||
+    Math.abs(a.pitch - b.pitch) > 1e-3 ||
+    Math.abs(a.bearing - b.bearing) > 1e-3
+  );
 }
 
 export function triggerBlobDownload(blobUrl: string, filename: string): void {
@@ -258,7 +299,7 @@ export async function exportTrajectoryVideo({
     const maxHalfW = Math.max(0, cssW / 2 - 48);
     const maxHalfH = Math.max(0, cssH / 2 - 48);
     const exportPitch = 38;
-    const exportBearing = -8;
+    const exportBearing = -6;
     const exportPadding = {
       top: Math.min(maxHalfH, cropTop + hudSafeTop),
       bottom: Math.min(maxHalfH, cropTop + safeBottom),
@@ -272,13 +313,13 @@ export async function exportTrajectoryVideo({
       ],
       {
         padding: exportPadding,
-        maxZoom: 11.0,
+        maxZoom: 10.8,
       }
     );
     if (cam && cam.center) {
       map.jumpTo({
         center: cam.center,
-        zoom: Math.max(2, (cam.zoom ?? 6) - 0.25),
+        zoom: Math.max(2, (cam.zoom ?? 6) - 0.28),
         pitch: exportPitch,
         bearing: exportBearing,
       });
@@ -290,7 +331,7 @@ export async function exportTrajectoryVideo({
         ],
         {
           padding: exportPadding,
-          maxZoom: 11.0,
+          maxZoom: 10.8,
           pitch: exportPitch,
           bearing: exportBearing,
           duration: 0,
@@ -303,6 +344,16 @@ export async function exportTrajectoryVideo({
     if (signal?.aborted) {
       throw new DOMException('キャンセルされました', 'AbortError');
     }
+
+    const overviewCenter = map.getCenter();
+    const exportOverview: CameraPose = {
+      lng: overviewCenter.lng,
+      lat: overviewCenter.lat,
+      zoom: map.getZoom(),
+      pitch: exportPitch,
+      bearing: exportBearing,
+    };
+    const cameraPlan = buildCinemaCameraPlan(track, exportOverview);
 
     // Clamp source crop rect strictly inside integer canvas bounds (prevents Safari IndexSizeError!)
     const srcX = Math.max(0, Math.min(mapCanvas.width - 1, Math.floor(cropLeft * devScaleX)));
@@ -318,15 +369,46 @@ export async function exportTrajectoryVideo({
       };
     };
 
-    const animMs =
+    const scaleFactor = Math.min(outW, outH) / 640;
+    const calloutFontSize = Math.max(10, Math.round((outW < 460 ? 10.5 : 11.5) * scaleFactor));
+    ctx.save();
+    ctx.font = `600 ${calloutFontSize}px "Noto Sans JP", "Plus Jakarta Sans", sans-serif`;
+    const fixedCalloutOffsets: Map<string, FixedCalloutOffset> = buildFixedCalloutOffsets({
+      stops: track.stops.map((stop) => ({
+        stop,
+        pt: projectToVideo([stop.center.lng, stop.center.lat]),
+      })),
+      width: outW,
+      height: outH,
+      scaleFactor,
+      measureTextWidth: (label) => ctx.measureText(label).width,
+    });
+    ctx.restore();
+
+    const vignetteGrad = isDark
+      ? (() => {
+          const vig = ctx.createRadialGradient(
+            outW / 2,
+            outH / 2,
+            Math.min(outW, outH) * 0.35,
+            outW / 2,
+            outH / 2,
+            Math.max(outW, outH) * 0.72
+          );
+          vig.addColorStop(0, 'rgba(0,0,0,0)');
+          vig.addColorStop(1, 'rgba(4,8,16,0.34)');
+          return vig;
+        })()
+      : null;
+
+    // Full 3-phase cinema duration (includes opening overview, smooth zoomed follow, and closing overview pullback)
+    const totalMs =
       durationMs ??
       (track.isPeriodTrack
-        ? Math.min(11500, Math.max(7000, 4800 + track.outingCount * 600))
-        : 6500);
-    const holdEndMs = 900;
-    const totalMs = animMs + holdEndMs;
+        ? Math.min(13500, Math.max(9000, 6200 + track.outingCount * 520))
+        : 7800);
 
-    const drawCompositeFrame = (progress: number, clockMs: number) => {
+    const drawCompositeFrame = (routeProgress: number, clockMs: number) => {
       ctx.fillStyle = isDark ? '#0b1220' : '#eaeff3';
       ctx.fillRect(0, 0, outW, outH);
       try {
@@ -335,23 +417,12 @@ export async function exportTrajectoryVideo({
         // Fallback if WebGL buffer was briefly unavailable
       }
 
-      if (isDark) {
-        const vig = ctx.createRadialGradient(
-          outW / 2,
-          outH / 2,
-          Math.min(outW, outH) * 0.35,
-          outW / 2,
-          outH / 2,
-          Math.max(outW, outH) * 0.72
-        );
-        vig.addColorStop(0, 'rgba(0,0,0,0)');
-        vig.addColorStop(1, 'rgba(4,8,16,0.34)');
-        ctx.fillStyle = vig;
+      if (vignetteGrad) {
+        ctx.fillStyle = vignetteGrad;
         ctx.fillRect(0, 0, outW, outH);
       }
 
-      const frame = sampleCinemaFrame(track, progress);
-      const scaleFactor = Math.min(outW, outH) / 640;
+      const frame = sampleCinemaFrame(track, routeProgress);
       drawGlowingTrajectory({
         ctx,
         width: outW,
@@ -363,12 +434,13 @@ export async function exportTrajectoryVideo({
         isDark,
         clockMs,
         scaleFactor,
+        fixedCalloutOffsets,
       });
 
       drawVideoHudOverlay(ctx, outW, outH, track, frame);
     };
 
-    // Paint initial frame before attaching captureStream so first frame is never blank
+    // Paint initial overview frame before attaching captureStream so first frame is never blank
     drawCompositeFrame(0, 0);
 
     stream = outCanvas.captureStream(30);
@@ -412,26 +484,42 @@ export async function exportTrajectoryVideo({
     });
 
     const startWallMs = performance.now();
+    let lastPose: CameraPose | null = exportOverview;
+    let lastReportedPct = -1;
 
-    await new Promise<void>((resolve, reject) => {
-      const step = (now: number) => {
-        if (signal?.aborted) {
-          reject(new DOMException('キャンセルされました', 'AbortError'));
-          return;
-        }
-        const elapsed = now - startWallMs;
-        const progress = Math.min(1, elapsed / animMs);
-        drawCompositeFrame(progress, elapsed);
-        onProgress?.(Math.min(99, Math.round((elapsed / totalMs) * 100)));
+    while (true) {
+      if (signal?.aborted) {
+        throw new DOMException('キャンセルされました', 'AbortError');
+      }
+      const elapsed = performance.now() - startWallMs;
+      const timelineT = Math.min(1, elapsed / totalMs);
+      const camSample = sampleCinemaCamera(cameraPlan, timelineT);
 
-        if (elapsed >= totalMs) {
-          resolve();
-          return;
-        }
-        requestAnimationFrame(step);
-      };
-      requestAnimationFrame(step);
-    });
+      if (poseChanged(lastPose, camSample.pose)) {
+        map.jumpTo({
+          center: [camSample.pose.lng, camSample.pose.lat],
+          zoom: camSample.pose.zoom,
+          pitch: camSample.pose.pitch,
+          bearing: camSample.pose.bearing,
+        });
+        lastPose = camSample.pose;
+        await waitForMapRender(map, 42);
+      } else {
+        await nextAnimationFrame();
+      }
+
+      drawCompositeFrame(camSample.routeProgress, performance.now() - startWallMs);
+
+      const pct = Math.min(99, Math.round(timelineT * 100));
+      if (pct !== lastReportedPct) {
+        lastReportedPct = pct;
+        onProgress?.(pct);
+      }
+
+      if (elapsed >= totalMs) {
+        break;
+      }
+    }
 
     if (recorder.state !== 'inactive') {
       try {
