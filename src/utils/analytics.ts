@@ -293,7 +293,7 @@ export function getVisitDisplayName(
   return area.fullLabel;
 }
 
-export const MIN_STAY_DURATION_MIN = 10;
+export const MIN_STAY_DURATION_MIN = 5;
 
 function formatShortPrefecture(pref: string): string {
   if (pref === '北海道') return '北海道';
@@ -301,7 +301,7 @@ function formatShortPrefecture(pref: string): string {
 }
 
 /**
- * Groups all stayed visits (>= 10 min) cleanly by 都道府県 + 市区町村 (1,751 Japanese municipalities + overseas),
+ * Groups all stayed visits (>= 5 min) cleanly by 都道府県 + 市区町村 (1,751 Japanese municipalities + overseas),
  * tracking both total stay duration and outing-only duration (excluding home/work).
  */
 export function aggregateMunicipalities(
@@ -336,7 +336,7 @@ export function aggregateMunicipalities(
     if (v.durationMin < MIN_STAY_DURATION_MIN) continue;
     const info = lookupMunicipality(v.lat, v.lng);
     const isHomeOrWork = v.semanticType === 'home' || v.semanticType === 'work';
-    const weight = Math.max(v.durationMin, 10);
+    const weight = Math.max(v.durationMin, MIN_STAY_DURATION_MIN);
 
     let entry = map.get(info.code);
     if (!entry) {

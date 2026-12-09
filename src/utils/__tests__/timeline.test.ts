@@ -344,8 +344,8 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(frameMid.activeOutingTitle.length).toBeGreaterThan(0);
   });
 
-  it('requires >= 10 min stays, preserves 北海道 in multi-prefecture titles, labels offshore ferry as 海上, and strips ferry backtrack glitches', () => {
-    // 1. Visits < 10 min excluded; 北海道 + 青森県 keeps 北海道 (not 北海!)
+  it('requires >= 5 min stays, preserves 北海道 in multi-prefecture titles, labels offshore ferry as 海上, and strips ferry backtrack glitches', () => {
+    // 1. Visits < 5 min excluded while >= 5 min included; 北海道 + 青森県 keeps 北海道 (not 北海!)
     const ferryTripJson = [
       {
         startTime: '2026-07-01T00:00:00+09:00',
@@ -355,13 +355,22 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
           topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.6612,139.6982' },
         },
       },
-      // Brief 5-minute pass-through stop in 茨城県 大洗町 -> must NOT be counted as stayed municipality
+      // Brief 4-minute pass-through stop in 茨城県 大洗町 -> must NOT be counted as stayed municipality
       {
         startTime: '2026-07-01T18:00:00+09:00',
-        endTime: '2026-07-01T18:05:00+09:00',
+        endTime: '2026-07-01T18:04:00+09:00',
         visit: {
           hierarchyLevel: '0',
           topCandidate: { placeLocation: 'geo:36.3131,140.5747' },
+        },
+      },
+      // Exact 5-minute stay in 茨城県 水戸市 -> MUST be counted as stayed municipality (>= 5 min)
+      {
+        startTime: '2026-07-01T17:10:00+09:00',
+        endTime: '2026-07-01T17:15:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeLocation: 'geo:36.3708,140.4760' },
         },
       },
       // Ferry crossing Oarai -> Tomakomai across open ocean
@@ -400,8 +409,9 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     const trips = detectAllTrips(parsed, home, 50, {});
     expect(trips).toHaveLength(1);
     expect(trips[0].title).toBe('北海道旅行');
-    // 5-minute Oarai stop must be excluded from stayed municipalities
+    // 4-minute Oarai stop must be excluded, while exact 5-minute Mito stay must be included
     expect(trips[0].municipalities.some((m) => m.municipality.includes('大洗'))).toBe(false);
+    expect(trips[0].municipalities.some((m) => m.municipality.includes('水戸'))).toBe(true);
 
     // 2. Offshore ferry midpoint should display 海上 (never 海外)
     const track = buildOutingRouteTrack(trips[0], home);
@@ -438,11 +448,15 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(trips[0].endDate).toBe('2026-07-04');
     expect(trips[0].nights).toBe(3);
     expect(trips[0].days).toBe(4);
-    // Both midnight-crossing municipalities (Tomakomai & Aomori) must be flagged as overnight stays
-    expect(trips[0].municipalities.every((m) => m.isOvernight)).toBe(true);
+    // Both midnight-crossing municipalities (Tomakomai & Aomori) must be flagged as overnight stays,
+    // while the 5-minute Mito stay must remain non-overnight
+    const muniByName = new Map(trips[0].municipalities.map((m) => [m.municipality, m]));
+    expect(muniByName.get('苫小牧市')?.isOvernight).toBe(true);
+    expect(muniByName.get('青森市')?.isOvernight).toBe(true);
+    expect(muniByName.get('水戸市')?.isOvernight).toBe(false);
     const endFrame = sampleCinemaFrame(track, 1);
-    expect(endFrame.stopStates.length).toBeGreaterThanOrEqual(2);
-    expect(endFrame.stopStates.every((s) => s.isOvernight)).toBe(true);
+    expect(endFrame.stopStates.length).toBe(3);
+    expect(endFrame.stopStates.filter((s) => s.isOvernight)).toHaveLength(2);
 
     // 5. Single overnight stay in Karuizawa (2025-05-03 11:00 -> 2025-05-04 14:30) must be 1泊2日 and titled 長野旅行!
     const sample = buildSampleTimelineJson();
