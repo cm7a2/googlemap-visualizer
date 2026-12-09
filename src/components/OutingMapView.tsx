@@ -9,7 +9,6 @@ import {
 } from 'lucide-react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   TRANSPORT_META,
@@ -17,9 +16,9 @@ import {
 } from '../types/timeline';
 import type { HomeBaseInfo, OutingAreaSummary } from '../utils/analytics';
 import { formatDateRangeJP, formatDurationMin, formatStayWindowJP } from '../utils/format';
+import { buildMapBaseStyle, type MapTheme } from '../utils/mapStyles';
 import {
   buildVisitedMunicipalitiesGeoJson,
-  getAllJapanMunicipalitiesGeoJson,
   getMunicipalityBounds,
 } from '../utils/municipalityLookup';
 import {
@@ -27,10 +26,6 @@ import {
   buildDistanceCircleGeoJson,
   clipPolylineOutsideRadius,
 } from '../utils/routeAnimation';
-
-maplibregl.setWorkerUrl(maplibreWorkerUrl);
-
-type MapTheme = 'light' | 'dark' | 'detail';
 
 interface OutingMapViewProps {
   trips: DetectedTrip[];
@@ -40,6 +35,8 @@ interface OutingMapViewProps {
   thresholdKm: number;
   selectedAreaCode: string | null;
   periodPlayLabel: string;
+  theme?: MapTheme;
+  onThemeChange?: (next: MapTheme) => void;
   onPlayPeriodTrack: () => void;
   onSelectAreaCode?: (code: string | null) => void;
 }
@@ -57,86 +54,6 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function buildBaseStyle(theme: MapTheme): maplibregl.StyleSpecification {
-  const isDark = theme === 'dark';
-  const isLight = theme === 'light';
-
-  const layers: maplibregl.LayerSpecification[] = [
-    {
-      id: 'bg-ocean',
-      type: 'background',
-      paint: {
-        'background-color': isDark ? '#0b1220' : '#eaeff3',
-      },
-    },
-    {
-      id: 'osm-tiles',
-      type: 'raster',
-      source: 'osm-raster',
-      paint: isDark
-        ? {
-            'raster-opacity': ['interpolate', ['linear'], ['zoom'], 4, 0.14, 11, 0.28],
-            'raster-saturation': -0.95,
-            'raster-brightness-min': 0.0,
-            'raster-brightness-max': 0.36,
-            'raster-contrast': 0.25,
-          }
-        : isLight
-          ? {
-              'raster-opacity': 0.78,
-              'raster-saturation': -0.78,
-              'raster-brightness-min': 0.18,
-              'raster-contrast': -0.14,
-            }
-          : {
-              'raster-opacity': 0.96,
-              'raster-saturation': -0.08,
-            },
-    },
-  ];
-
-  if (isDark) {
-    layers.push(
-      {
-        id: 'japan-land-dark-fill',
-        type: 'fill',
-        source: 'japan-land',
-        paint: {
-          'fill-color': '#162030',
-          'fill-opacity': ['interpolate', ['linear'], ['zoom'], 4, 0.88, 10, 0.55, 13, 0.25],
-        },
-      },
-      {
-        id: 'japan-land-dark-border',
-        type: 'line',
-        source: 'japan-land',
-        paint: {
-          'line-color': '#26354a',
-          'line-width': 0.6,
-          'line-opacity': 0.65,
-        },
-      }
-    );
-  }
-
-  return {
-    version: 8,
-    sources: {
-      'osm-raster': {
-        type: 'raster',
-        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-        tileSize: 256,
-        attribution: '&copy; OpenStreetMap contributors',
-      },
-      'japan-land': {
-        type: 'geojson',
-        data: getAllJapanMunicipalitiesGeoJson(),
-      },
-    },
-    layers,
-  };
-}
-
 export function OutingMapView({
   trips,
   outingAreas,
@@ -145,6 +62,8 @@ export function OutingMapView({
   thresholdKm,
   selectedAreaCode,
   periodPlayLabel,
+  theme: controlledTheme,
+  onThemeChange,
   onPlayPeriodTrack,
   onSelectAreaCode,
 }: OutingMapViewProps) {
@@ -153,7 +72,12 @@ export function OutingMapView({
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const styleReadyRef = useRef(false);
 
-  const [theme, setTheme] = useState<MapTheme>('dark');
+  const [localTheme, setLocalTheme] = useState<MapTheme>(controlledTheme ?? 'dark');
+  const theme = controlledTheme ?? localTheme;
+  const setTheme = (next: MapTheme) => {
+    setLocalTheme(next);
+    onThemeChange?.(next);
+  };
   const [showChoropleth, setShowChoropleth] = useState(true);
   const [showThresholdRing, setShowThresholdRing] = useState(true);
   const [isMapUnlocked, setIsMapUnlocked] = useState(false);
@@ -205,30 +129,31 @@ export function OutingMapView({
         }))
     );
 
-    // Show ONLY overnight stay pins (orange) to prevent pin clutter; all visited municipalities remain highlighted as teal polygons!
+    // Keep ALL visited destination pins permanently visible (day-visit teal pins + larger overnight orange pins on top)
+    const sortedAreasForPins = [...outingAreas].sort(
+      (a, b) => Number(a.isOvernight) - Number(b.isOvernight)
+    );
     const bubbles: GeoJSON.FeatureCollection = {
       type: 'FeatureCollection',
-      features: outingAreas
-        .filter((m) => m.isOvernight)
-        .map((m) => {
-          const weight = Math.min(1, Math.log10(Math.max(m.durationMin, 20) + 10) / maxLog);
-          return {
-            type: 'Feature',
-            properties: {
-              code: m.code,
-              fullLabel: m.fullLabel,
-              durationMin: Math.round(m.durationMin),
-              visitCount: m.visitCount,
-              outingCount: m.outingCount,
-              dateRange: formatDateRangeJP(m.firstDate, m.lastDate),
-              radius: 7.2 + weight * 8.5,
-              isSelected: m.code === selectedAreaCode,
-              isOvernight: true,
-              isIntl: !m.isDomestic,
-            },
-            geometry: { type: 'Point', coordinates: [m.center.lng, m.center.lat] },
-          };
-        }),
+      features: sortedAreasForPins.map((m) => {
+        const weight = Math.min(1, Math.log10(Math.max(m.durationMin, 20) + 10) / maxLog);
+        return {
+          type: 'Feature',
+          properties: {
+            code: m.code,
+            fullLabel: m.fullLabel,
+            durationMin: Math.round(m.durationMin),
+            visitCount: m.visitCount,
+            outingCount: m.outingCount,
+            dateRange: formatDateRangeJP(m.firstDate, m.lastDate),
+            radius: m.isOvernight ? 6.8 + weight * 6.2 : 4.2 + weight * 2.6,
+            isSelected: m.code === selectedAreaCode,
+            isOvernight: m.isOvernight,
+            isIntl: !m.isDomestic,
+          },
+          geometry: { type: 'Point', coordinates: [m.center.lng, m.center.lat] },
+        };
+      }),
     };
 
     const pushRouteCoords = (coords: [number, number][], color: string, isFlight: boolean) => {
@@ -296,7 +221,7 @@ export function OutingMapView({
       styleReadyRef.current = false;
       const map = new maplibregl.Map({
         container: containerRef.current,
-        style: buildBaseStyle(theme),
+        style: buildMapBaseStyle(theme, 'overview'),
         center: [137.8, 36.2],
         zoom: 5.2,
         pitch: 36,
@@ -347,16 +272,16 @@ export function OutingMapView({
           onSelectAreaCode(code);
         }
 
-        const overnightBadge = p.isOvernight
+        const stayBadge = p.isOvernight
           ? `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:rgba(249,115,22,0.16);color:#ea580c;font-size:0.7rem;font-weight:700;vertical-align:middle;">宿泊</span>`
-          : '';
+          : `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:rgba(15,118,110,0.14);color:#0f766e;font-size:0.7rem;font-weight:700;vertical-align:middle;">滞在</span>`;
 
         popupRef.current?.remove();
         popupRef.current = new maplibregl.Popup({ offset: 14, closeButton: true })
           .setLngLat(coords)
           .setHTML(
             `<div class="ml-popup">
-              <div class="ml-popup-title">${escapeHtml(String(p.fullLabel ?? ''))}${overnightBadge}</div>
+              <div class="ml-popup-title">${escapeHtml(String(p.fullLabel ?? ''))}${stayBadge}</div>
               <div class="ml-popup-metrics">
                 滞在合計 <strong>${escapeHtml(formatDurationMin(Number(p.durationMin ?? 0)))}</strong>
                 · おでかけ ${Number(p.outingCount ?? 1)}回
@@ -432,7 +357,7 @@ export function OutingMapView({
     if (!map || prevThemeRef.current === theme) return;
     prevThemeRef.current = theme;
     styleReadyRef.current = false;
-    map.setStyle(buildBaseStyle(theme));
+    map.setStyle(buildMapBaseStyle(theme, 'overview'));
   }, [theme]);
 
   useEffect(() => {
@@ -864,7 +789,21 @@ export function OutingMapView({
                 display: 'inline-block',
               }}
             />
-            宿泊場所（タップで日時表示）
+            宿泊ピン
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
+                background: '#14b8a6',
+                border: '1.5px solid #ffffff',
+                boxShadow: '0 0 0 1px rgba(20, 184, 166, 0.45)',
+                display: 'inline-block',
+              }}
+            />
+            滞在ピン（タップで日時表示）
           </span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
             <span
@@ -879,7 +818,6 @@ export function OutingMapView({
             />
             滞在した市区町村
           </span>
-          <span>カード選択で光る軌跡を全画面再生</span>
         </span>
         <span>地図: OpenStreetMap / 行政区域: 国土数値情報</span>
       </div>

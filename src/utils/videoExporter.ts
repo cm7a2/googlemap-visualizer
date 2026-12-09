@@ -59,9 +59,10 @@ function getCandidateVideoFormats(): SupportedVideoFormat[] {
   }
 
   const all: SupportedVideoFormat[] = [
-    { mimeType: 'video/mp4', extension: 'mp4', isMp4: true },
     { mimeType: 'video/mp4;codecs=avc1.42E01E', extension: 'mp4', isMp4: true },
+    { mimeType: 'video/mp4;codecs=avc1.4D401E', extension: 'mp4', isMp4: true },
     { mimeType: 'video/mp4;codecs=avc1', extension: 'mp4', isMp4: true },
+    { mimeType: 'video/mp4', extension: 'mp4', isMp4: true },
     { mimeType: 'video/webm;codecs=vp9', extension: 'webm', isMp4: false },
     { mimeType: 'video/webm;codecs=vp8', extension: 'webm', isMp4: false },
     { mimeType: 'video/webm', extension: 'webm', isMp4: false },
@@ -70,7 +71,10 @@ function getCandidateVideoFormats(): SupportedVideoFormat[] {
   const supported: SupportedVideoFormat[] = [];
   for (const c of all) {
     try {
-      if (typeof MediaRecorder.isTypeSupported !== 'function' || MediaRecorder.isTypeSupported(c.mimeType)) {
+      if (
+        typeof MediaRecorder.isTypeSupported !== 'function' ||
+        MediaRecorder.isTypeSupported(c.mimeType)
+      ) {
         supported.push(c);
       }
     } catch {
@@ -85,6 +89,44 @@ function getCandidateVideoFormats(): SupportedVideoFormat[] {
 export function pickSupportedVideoFormat(): SupportedVideoFormat | null {
   const list = getCandidateVideoFormats();
   return list.length > 0 ? list[0] : null;
+}
+
+export interface VideoExportTiming {
+  animDurationMs: number;
+  closingHoldMs: number;
+  totalRecordMs: number;
+}
+
+/**
+ * Computes deterministic recording duration (animation + closing overview hold)
+ * scaled by the user's chosen playback speed.
+ */
+export function computeVideoExportTiming({
+  isPeriodTrack,
+  outingCount,
+  recommendedExtraMs = 0,
+  speed = 1,
+  durationMs,
+}: {
+  isPeriodTrack: boolean;
+  outingCount: number;
+  recommendedExtraMs?: number;
+  speed?: number;
+  durationMs?: number;
+}): VideoExportTiming {
+  const baseTotalMs =
+    (durationMs ??
+      (isPeriodTrack
+        ? Math.min(15000, Math.max(9800, 6800 + outingCount * 540))
+        : 8200)) + recommendedExtraMs;
+  const safeSpeed = Math.max(0.4, Math.min(2.5, speed || 1));
+  const animDurationMs = Math.min(28000, Math.max(4500, Math.round(baseTotalMs / safeSpeed)));
+  const closingHoldMs = 550;
+  return {
+    animDurationMs,
+    closingHoldMs,
+    totalRecordMs: animDurationMs + closingHoldMs,
+  };
 }
 
 export interface ExportVideoOptions {
@@ -135,7 +177,11 @@ function waitForMapFrame(map: maplibregl.Map, maxMs = 500): Promise<void> {
   });
 }
 
-function waitForMapRender(map: maplibregl.Map, maxMs = 45): Promise<void> {
+function jumpMapAndWaitForRender(
+  map: maplibregl.Map,
+  pose: CameraPose,
+  maxMs = 36
+): Promise<void> {
   return new Promise((resolve) => {
     let done = false;
     const finish = () => {
@@ -144,15 +190,26 @@ function waitForMapRender(map: maplibregl.Map, maxMs = 45): Promise<void> {
       resolve();
     };
     const timer = window.setTimeout(finish, maxMs);
+    // Attach listener BEFORE jumpTo so synchronous or immediate next-frame renders are never missed
     map.once('render', () => {
       window.clearTimeout(timer);
       finish();
     });
+    map.jumpTo({
+      center: [pose.lng, pose.lat],
+      zoom: pose.zoom,
+      pitch: pose.pitch,
+      bearing: pose.bearing,
+    });
+    map.triggerRepaint();
   });
 }
 
-function nextAnimationFrame(): Promise<number> {
-  return new Promise((resolve) => requestAnimationFrame(resolve));
+function waitMs(ms: number): Promise<void> {
+  if (ms <= 4) {
+    return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  }
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
 function poseChanged(a: CameraPose | null, b: CameraPose): boolean {
@@ -181,7 +238,7 @@ export function isLikelyMobileDevice(): boolean {
   return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 }
 
-function createAndStartRecorder(
+function createRecorder(
   stream: MediaStream,
   candidates: SupportedVideoFormat[]
 ): { recorder: MediaRecorder; selectedFormat: SupportedVideoFormat } {
@@ -194,8 +251,8 @@ function createAndStartRecorder(
 
     for (const opts of optionVariants) {
       try {
-        const rec = Object.keys(opts).length > 0 ? new MediaRecorder(stream, opts) : new MediaRecorder(stream);
-        rec.start(500);
+        const rec =
+          Object.keys(opts).length > 0 ? new MediaRecorder(stream, opts) : new MediaRecorder(stream);
         return { recorder: rec, selectedFormat: cand };
       } catch (err) {
         lastErr = err;
@@ -211,7 +268,10 @@ function createAndStartRecorder(
 /**
  * Records the glowing cinema trajectory + live top-left HUD composited over the MapLibre GL
  * WebGL basemap into an Instagram-ready MP4 (or WebM) video Blob/File.
- * Attaches the offscreen canvas to the DOM during recording for iOS Safari WebKit compatibility.
+ *
+ * Keeps the recording canvas non-occluded in the DOM for Chromium & iOS Safari WebKit
+ * captureStream() reliability and records without timeslice so MP4 containers always
+ * contain a single complete moov/duration atom without cutting off early.
  */
 export async function exportTrajectoryVideo({
   map,
@@ -234,18 +294,19 @@ export async function exportTrajectoryVideo({
   const outH = preset.height;
   const targetRatio = outW / outH;
 
-  // Attach recording canvas invisibly to DOM — required by iOS Safari WebKit for captureStream() to emit frames!
+  // Keep recording canvas unoccluded (high z-index, subtle 1% opacity) so browser compositors
+  // never throttle or halt captureStream() mid-recording!
   const outCanvas = document.createElement('canvas');
   outCanvas.width = outW;
   outCanvas.height = outH;
   outCanvas.style.position = 'fixed';
   outCanvas.style.top = '0';
   outCanvas.style.left = '0';
-  outCanvas.style.width = '2px';
-  outCanvas.style.height = '2px';
-  outCanvas.style.opacity = '0.001';
+  outCanvas.style.width = '32px';
+  outCanvas.style.height = '32px';
+  outCanvas.style.opacity = '0.01';
   outCanvas.style.pointerEvents = 'none';
-  outCanvas.style.zIndex = '-1';
+  outCanvas.style.zIndex = '9999';
   document.body.appendChild(outCanvas);
 
   const cleanupCanvas = () => {
@@ -406,14 +467,13 @@ export async function exportTrajectoryVideo({
         })()
       : null;
 
-    // Full 3-phase cinema duration scaled cleanly by chosen playback speed (0.5x / 0.75x / 1x / 2x)
-    const baseTotalMs =
-      (durationMs ??
-        (track.isPeriodTrack
-          ? Math.min(15000, Math.max(9800, 6800 + track.outingCount * 540))
-          : 8200)) + cameraPlan.recommendedExtraMs;
-    const safeSpeed = Math.max(0.4, Math.min(2.5, speed || 1));
-    const totalMs = Math.min(30000, Math.max(4000, Math.round(baseTotalMs / safeSpeed)));
+    const timing = computeVideoExportTiming({
+      isPeriodTrack: track.isPeriodTrack,
+      outingCount: track.outingCount,
+      recommendedExtraMs: cameraPlan.recommendedExtraMs,
+      speed,
+      durationMs,
+    });
 
     const drawCompositeFrame = (
       timelineT: number,
@@ -421,7 +481,7 @@ export async function exportTrajectoryVideo({
       clockMs: number,
       overnightGlows: Record<string, number>
     ) => {
-      ctx.fillStyle = isDark ? '#0b1220' : '#eaeff3';
+      ctx.fillStyle = isDark ? '#060e1c' : '#eaeff3';
       ctx.fillRect(0, 0, outW, outH);
       try {
         ctx.drawImage(mapCanvas, srcX, srcY, srcW, srcH, 0, 0, outW, outH);
@@ -460,10 +520,12 @@ export async function exportTrajectoryVideo({
     // Paint initial overview frame before attaching captureStream so first frame is never blank
     drawCompositeFrame(0, 0, 0, {});
 
-    stream = outCanvas.captureStream(30);
-    const started = createAndStartRecorder(stream, candidates);
-    recorder = started.recorder;
-    const selectedFormat = started.selectedFormat;
+    const TARGET_FPS = 30;
+    const FRAME_INTERVAL_MS = 1000 / TARGET_FPS;
+    stream = outCanvas.captureStream(TARGET_FPS);
+    const created = createRecorder(stream, candidates);
+    recorder = created.recorder;
+    const selectedFormat = created.selectedFormat;
 
     const chunks: BlobPart[] = [];
     let observedChunkMime = '';
@@ -500,29 +562,29 @@ export async function exportTrajectoryVideo({
       };
     });
 
+    // Start WITHOUT timeslice so MP4/WebM writes a single contiguous container with full duration metadata!
+    recorder.start();
+
     const startWallMs = performance.now();
     let lastPose: CameraPose | null = exportOverview;
     let lastReportedPct = -1;
+    let frameIndex = 0;
 
     while (true) {
       if (signal?.aborted) {
         throw new DOMException('キャンセルされました', 'AbortError');
       }
+      if (recorder.state === 'inactive') {
+        break;
+      }
+
       const elapsed = performance.now() - startWallMs;
-      const timelineT = Math.min(1, elapsed / totalMs);
+      const timelineT = Math.min(1, elapsed / timing.animDurationMs);
       const camSample = sampleCinemaCamera(cameraPlan, timelineT);
 
       if (poseChanged(lastPose, camSample.pose)) {
-        map.jumpTo({
-          center: [camSample.pose.lng, camSample.pose.lat],
-          zoom: camSample.pose.zoom,
-          pitch: camSample.pose.pitch,
-          bearing: camSample.pose.bearing,
-        });
+        await jumpMapAndWaitForRender(map, camSample.pose, 34);
         lastPose = camSample.pose;
-        await waitForMapRender(map, 42);
-      } else {
-        await nextAnimationFrame();
       }
 
       drawCompositeFrame(
@@ -532,23 +594,25 @@ export async function exportTrajectoryVideo({
         camSample.overnightGlows
       );
 
-      const pct = Math.min(99, Math.round(timelineT * 100));
+      frameIndex += 1;
+      const pct = Math.min(99, Math.round((elapsed / timing.totalRecordMs) * 100));
       if (pct !== lastReportedPct) {
         lastReportedPct = pct;
         onProgress?.(pct);
       }
 
-      if (elapsed >= totalMs) {
+      if (elapsed >= timing.totalRecordMs) {
         break;
       }
+
+      // Pace to ~30fps so high-refresh displays don't overflow encoder buffers while slow devices never stall
+      const nextTargetMs = frameIndex * FRAME_INTERVAL_MS;
+      const waitBudget = nextTargetMs - (performance.now() - startWallMs);
+      await waitMs(Math.max(0, Math.min(FRAME_INTERVAL_MS, waitBudget)));
     }
 
+    // Stop cleanly without calling requestData() beforehand (avoids Safari/Chrome MP4 truncation!)
     if (recorder.state !== 'inactive') {
-      try {
-        recorder.requestData();
-      } catch {
-        // Not all browsers require/support requestData before stop
-      }
       recorder.stop();
     }
 
@@ -557,7 +621,7 @@ export async function exportTrajectoryVideo({
       new Promise<Blob>((_, reject) =>
         window.setTimeout(
           () => reject(new Error('動画の最終書き出しがタイムアウトしました。')),
-          6000
+          12000
         )
       ),
     ]);

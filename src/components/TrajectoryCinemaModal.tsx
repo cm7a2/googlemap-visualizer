@@ -16,7 +16,6 @@ import {
 } from 'lucide-react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import {
   useCallback,
   useEffect,
@@ -44,10 +43,8 @@ import {
   type RenderedCalloutHit,
 } from '../utils/cinemaCanvasRenderer';
 import { formatDurationMin, formatStayWindowJP } from '../utils/format';
-import {
-  buildVisitedMunicipalitiesGeoJson,
-  getAllJapanMunicipalitiesGeoJson,
-} from '../utils/municipalityLookup';
+import { buildMapBaseStyle, type MapTheme } from '../utils/mapStyles';
+import { buildVisitedMunicipalitiesGeoJson } from '../utils/municipalityLookup';
 import {
   sampleCinemaFrame,
   type AnimatedOutingTrack,
@@ -60,9 +57,7 @@ import {
   type VideoAspectId,
 } from '../utils/videoExporter';
 
-maplibregl.setWorkerUrl(maplibreWorkerUrl);
-
-export type CinemaMapTheme = 'dark' | 'light' | 'detail';
+export type CinemaMapTheme = MapTheme;
 export type CinemaPlaybackSpeed = 0.5 | 0.75 | 1 | 2;
 
 export interface CinemaOutingNav {
@@ -75,7 +70,6 @@ export interface CinemaOutingNav {
   onNext: () => void;
 }
 
-type MapTheme = CinemaMapTheme;
 type PlaybackSpeed = CinemaPlaybackSpeed;
 
 interface TrajectoryCinemaModalProps {
@@ -86,87 +80,12 @@ interface TrajectoryCinemaModalProps {
   onThemeChange?: (theme: CinemaMapTheme) => void;
   initialSpeed?: CinemaPlaybackSpeed;
   onSpeedChange?: (speed: CinemaPlaybackSpeed) => void;
-  onClose: () => void;
-}
-
-function buildCinemaBaseStyle(theme: MapTheme): maplibregl.StyleSpecification {
-  const isDark = theme === 'dark';
-  const isLight = theme === 'light';
-
-  const layers: maplibregl.LayerSpecification[] = [
-    {
-      id: 'bg-ocean',
-      type: 'background',
-      paint: {
-        'background-color': isDark ? '#070d18' : '#e8eef3',
-      },
-    },
-    {
-      id: 'osm-tiles',
-      type: 'raster',
-      source: 'osm-raster',
-      paint: isDark
-        ? {
-            'raster-opacity': ['interpolate', ['linear'], ['zoom'], 4, 0.13, 11, 0.25],
-            'raster-saturation': -0.96,
-            'raster-brightness-min': 0.0,
-            'raster-brightness-max': 0.34,
-            'raster-contrast': 0.26,
-          }
-        : isLight
-          ? {
-              'raster-opacity': 0.78,
-              'raster-saturation': -0.8,
-              'raster-brightness-min': 0.18,
-              'raster-contrast': -0.14,
-            }
-          : {
-              'raster-opacity': 0.96,
-              'raster-saturation': -0.1,
-            },
-    },
-  ];
-
-  if (isDark) {
-    layers.push(
-      {
-        id: 'japan-land-dark-fill',
-        type: 'fill',
-        source: 'japan-land',
-        paint: {
-          'fill-color': '#121c2c',
-          'fill-opacity': ['interpolate', ['linear'], ['zoom'], 4, 0.9, 10, 0.55, 13, 0.24],
-        },
-      },
-      {
-        id: 'japan-land-dark-border',
-        type: 'line',
-        source: 'japan-land',
-        paint: {
-          'line-color': '#233349',
-          'line-width': 0.6,
-          'line-opacity': 0.65,
-        },
-      }
-    );
-  }
-
-  return {
-    version: 8,
-    sources: {
-      'osm-raster': {
-        type: 'raster',
-        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-        tileSize: 256,
-        attribution: '&copy; OpenStreetMap contributors',
-      },
-      'japan-land': {
-        type: 'geojson',
-        data: getAllJapanMunicipalitiesGeoJson(),
-      },
-    },
-    layers,
-  };
+  /** When true, renders inline as the Trajectory Animation tab page above the bottom nav bar */
+  embedded?: boolean;
+  /** Label/callback to jump back from a single outing track to the full period track */
+  periodSwitchLabel?: string;
+  onSwitchToPeriod?: () => void;
+  onClose?: () => void;
 }
 
 export function TrajectoryCinemaModal({
@@ -177,6 +96,9 @@ export function TrajectoryCinemaModal({
   onThemeChange,
   initialSpeed = 1,
   onSpeedChange,
+  embedded = false,
+  periodSwitchLabel,
+  onSwitchToPeriod,
   onClose,
 }: TrajectoryCinemaModalProps) {
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -193,6 +115,7 @@ export function TrajectoryCinemaModal({
     [onThemeChange]
   );
   const [styleLoadedTick, setStyleLoadedTick] = useState(0);
+  const [mapError, setMapError] = useState<string | null>(null);
 
   // Playback state
   const prefersReducedMotion =
@@ -228,9 +151,13 @@ export function TrajectoryCinemaModal({
   );
   const recentSwipeAtRef = useRef(0);
   const [swipeDx, setSwipeDx] = useState(0);
-  const [selectedPin, setSelectedPin] = useState<{ stop: TrackStop; x: number; y: number } | null>(
-    null
-  );
+  const [selectedPin, setSelectedPin] = useState<{
+    stop: TrackStop;
+    x: number;
+    y: number;
+    stageW: number;
+    stageH: number;
+  } | null>(null);
 
   // Direct DOM refs for zero-React-rerender 60fps HUD telemetry during active playback
   const hudDateElRef = useRef<HTMLSpanElement>(null);
@@ -320,15 +247,21 @@ export function TrajectoryCinemaModal({
     );
   }, [track]);
 
-  // Mount/unmount ONLY: lock background scroll, Escape & ArrowLeft/ArrowRight keys, and abort/revoke on unmount
+  // Mount/unmount ONLY: lock background scroll (modal only), Escape & ArrowLeft/ArrowRight keys, and abort/revoke on unmount
   useEffect(() => {
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    const prevOverflow = !embedded ? document.body.style.overflow : null;
+    if (!embedded) {
+      document.body.style.overflow = 'hidden';
+    }
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (isExportingRef.current) return;
       if (e.key === 'Escape') {
-        onCloseRef.current();
+        if (!embedded) {
+          onCloseRef.current?.();
+        } else {
+          setSelectedPin(null);
+        }
       } else if (!exportedVideoRef.current && outingNavRef.current) {
         if (e.key === 'ArrowLeft' && outingNavRef.current.prevTitle) {
           e.preventDefault();
@@ -342,7 +275,9 @@ export function TrajectoryCinemaModal({
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
-      document.body.style.overflow = prevOverflow;
+      if (prevOverflow !== null) {
+        document.body.style.overflow = prevOverflow;
+      }
       window.removeEventListener('keydown', onKeyDown);
       exportAbortRef.current?.abort();
       if (exportedVideoUrlRef.current) {
@@ -350,7 +285,7 @@ export function TrajectoryCinemaModal({
         exportedVideoUrlRef.current = null;
       }
     };
-  }, []);
+  }, [embedded]);
 
   // Draw one glowing light-beam frame onto the HiDPI 2D overlay canvas
   const renderOverlayFrame = useCallback(
@@ -477,20 +412,28 @@ export function TrajectoryCinemaModal({
     const OVERVIEW_PITCH = 38;
     const OVERVIEW_BEARING = -6;
 
-    const map = new maplibregl.Map({
-      container: mapContainerRef.current,
-      style: buildCinemaBaseStyle(themeRef.current),
-      center: [137.8, 36.2],
-      zoom: 5.2,
-      pitch: OVERVIEW_PITCH,
-      bearing: OVERVIEW_BEARING,
-      maxPitch: 60,
-      attributionControl: false,
-      canvasContextAttributes: {
-        preserveDrawingBuffer: true,
-        antialias: true,
-      },
-    });
+    let map: maplibregl.Map;
+    try {
+      map = new maplibregl.Map({
+        container: mapContainerRef.current,
+        style: buildMapBaseStyle(themeRef.current, 'cinema'),
+        center: [137.8, 36.2],
+        zoom: 5.2,
+        pitch: OVERVIEW_PITCH,
+        bearing: OVERVIEW_BEARING,
+        maxPitch: 60,
+        attributionControl: false,
+        canvasContextAttributes: {
+          preserveDrawingBuffer: true,
+          antialias: true,
+        },
+      });
+    } catch {
+      queueMicrotask(() =>
+        setMapError('お使いのブラウザ環境ではWebGLマップを表示できませんでした。')
+      );
+      return;
+    }
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'bottom-right');
 
@@ -626,7 +569,7 @@ export function TrajectoryCinemaModal({
     if (!map || prevThemeRef.current === theme) return;
     prevThemeRef.current = theme;
     styleReadyRef.current = false;
-    map.setStyle(buildCinemaBaseStyle(theme));
+    map.setStyle(buildMapBaseStyle(theme, 'cinema'));
   }, [theme]);
 
   // Add visited municipality polygons onto the cinema MapLibre style
@@ -951,44 +894,43 @@ export function TrajectoryCinemaModal({
       ) {
         const stop = track.stops.find((s) => s.code === hit.stopCode);
         if (stop) {
-          setSelectedPin({ stop, x: box.x + box.w / 2, y: box.y + box.h / 2 });
+          setSelectedPin({
+            stop,
+            x: box.x + box.w / 2,
+            y: box.y + box.h / 2,
+            stageW: rect.width,
+            stageH: rect.height,
+          });
           return;
         }
       }
     }
 
-    // 2. Hit-test visible destination pins (30px touch radius)
-    const plan = cameraPlanRef.current;
-    const timelineT = progressRef.current;
-    const { routeProgress } = plan
-      ? evaluateTimelineProgress(plan, timelineT)
-      : { routeProgress: timelineToRouteProgress(timelineT) };
-    const frame = sampleCinemaFrame(track, routeProgress, {
-      timelineT,
-      stopReachTimelineT: plan?.stopReachTimelineT,
-    });
-    const stateByCode = new Map(frame.stopStates.map((s) => [s.code, s]));
-
+    // 2. Hit-test ALL destination pins permanently (30px touch radius — pins never disappear!)
     let bestStop: TrackStop | null = null;
     let bestPt: { x: number; y: number } | null = null;
-    let bestDist = 30;
+    let bestScore = 30;
 
     for (const stop of track.stops) {
-      const st = stateByCode.get(stop.code);
-      const isVisible = stop.isOvernight || (st ? st.visibilityAlpha > 0.08 : false);
-      if (!isVisible) continue;
-
       const pt = map.project([stop.center.lng, stop.center.lat]);
       const d = Math.hypot(pt.x - tapX, pt.y - tapY);
-      if (d < bestDist) {
-        bestDist = d;
+      // Slight 2px priority for larger overnight pins drawn on top when two pins overlap
+      const score = stop.isOvernight ? Math.max(0, d - 2) : d;
+      if (d < 30 && score < bestScore) {
+        bestScore = score;
         bestStop = stop;
         bestPt = pt;
       }
     }
 
     if (bestStop && bestPt) {
-      setSelectedPin({ stop: bestStop, x: bestPt.x, y: bestPt.y });
+      setSelectedPin({
+        stop: bestStop,
+        x: bestPt.x,
+        y: bestPt.y,
+        stageW: rect.width,
+        stageH: rect.height,
+      });
     } else {
       setSelectedPin(null);
     }
@@ -1012,12 +954,12 @@ export function TrajectoryCinemaModal({
   return (
     <div
       id="trajectory-cinema-modal"
-      className="cinema-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
+      className={embedded ? 'cinema-tab-shell' : 'cinema-modal-backdrop'}
+      role={embedded ? 'region' : 'dialog'}
+      aria-modal={embedded ? undefined : 'true'}
       aria-label={`${track.title} の移動軌跡アニメーション`}
     >
-      {/* Fullscreen MapLibre GL Canvas + Synchronized 60fps Glowing Light-Beam Overlay */}
+      {/* MapLibre GL Canvas + Synchronized 60fps Glowing Light-Beam Overlay */}
       <div
         className="cinema-stage"
         onClick={handleStageClick}
@@ -1028,18 +970,23 @@ export function TrajectoryCinemaModal({
       >
         <div ref={mapContainerRef} id="cinema-map-canvas" className="cinema-map-layer" />
         <canvas ref={overlayCanvasRef} id="cinema-glow-canvas" className="cinema-overlay-canvas" />
+        {mapError && (
+          <div className="cinema-toast err" role="alert">
+            <span>{mapError}</span>
+          </div>
+        )}
 
-        {/* Pin & Callout Detail Popup (tap any visible pin or place-name bubble for 地名 + 滞在日時) */}
+        {/* Pin & Callout Detail Popup (tap any pin or place-name bubble for 地名 + 滞在日時) */}
         {selectedPin && !isExporting && !exportedVideo && (() => {
-          const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
-          const vh = typeof window !== 'undefined' ? window.innerHeight : 780;
+          const vw = selectedPin.stageW || 390;
+          const vh = selectedPin.stageH || 780;
           const popupW = Math.min(290, vw - 24);
           const left = Math.max(12, Math.min(vw - popupW - 12, selectedPin.x - popupW / 2));
           const minTop = left < 310 ? 186 : 64;
           const preferAbove = selectedPin.y - 156 >= minTop;
           const top = preferAbove
             ? Math.max(minTop, selectedPin.y - 152)
-            : Math.min(vh - 210, Math.max(minTop, selectedPin.y + 18));
+            : Math.min(Math.max(minTop, vh - 210), Math.max(minTop, selectedPin.y + 18));
           const stays = selectedPin.stop.stays;
           const preferredStays = selectedPin.stop.isOvernight
             ? stays.filter((s) => s.isOvernight)
@@ -1174,36 +1121,68 @@ export function TrajectoryCinemaModal({
             )}
           </div>
 
-          {track.stops.some((s) => s.isOvernight) && (
+          {track.stops.length > 0 && (
             <div
               style={{
                 display: 'flex',
                 alignItems: 'center',
+                flexWrap: 'wrap',
                 gap: 8,
-                marginTop: 6,
+                marginTop: 5,
                 fontSize: '0.68rem',
                 color: '#cbd5e1',
               }}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <span
-                  style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: '50%',
-                    background: '#f97316',
-                    boxShadow: '0 0 6px rgba(249, 115, 22, 0.75)',
-                    display: 'inline-block',
-                  }}
-                />
-                宿泊（ピン・地名タップで日時表示）
-              </span>
+              {track.stops.some((s) => s.isOvernight) && (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <span
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: '50%',
+                      background: '#f97316',
+                      boxShadow: '0 0 6px rgba(249, 115, 22, 0.75)',
+                      display: 'inline-block',
+                    }}
+                  />
+                  宿泊
+                </span>
+              )}
+              {track.stops.some((s) => !s.isOvernight) && (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: '#2dd4bf',
+                      boxShadow: '0 0 5px rgba(45, 212, 191, 0.7)',
+                      display: 'inline-block',
+                    }}
+                  />
+                  滞在
+                </span>
+              )}
+              <span style={{ opacity: 0.78 }}>ピンタップで詳細</span>
             </div>
           )}
         </div>
 
-        {/* TOP-RIGHT CONTROLS: Theme, Instagram Video Download, Close */}
+        {/* TOP-RIGHT CONTROLS: Theme, Video Download, Period Switch / Close */}
         <div className="cinema-top-actions">
+          {embedded && !track.isPeriodTrack && onSwitchToPeriod && (
+            <button
+              id="btn-switch-period-cinema"
+              type="button"
+              className="cinema-period-return-btn"
+              disabled={isExporting}
+              onClick={onSwitchToPeriod}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              <span>{periodSwitchLabel ?? '期間全体へ'}</span>
+            </button>
+          )}
+
           <div className="cinema-glass-group" role="tablist" aria-label="地図スタイル">
             <button
               id="cinema-theme-dark"
@@ -1282,16 +1261,18 @@ export function TrajectoryCinemaModal({
             )}
           </div>
 
-          <button
-            id="btn-close-cinema"
-            type="button"
-            className="cinema-close-circle"
-            aria-label="全画面を閉じる"
-            disabled={isExporting}
-            onClick={onClose}
-          >
-            <X size={19} aria-hidden="true" />
-          </button>
+          {!embedded && onClose && (
+            <button
+              id="btn-close-cinema"
+              type="button"
+              className="cinema-close-circle"
+              aria-label="全画面を閉じる"
+              disabled={isExporting}
+              onClick={onClose}
+            >
+              <X size={19} aria-hidden="true" />
+            </button>
+          )}
         </div>
 
         {/* Video Ready Sheet — fresh-gesture Save/Share for iPhone & Android + inline preview! */}

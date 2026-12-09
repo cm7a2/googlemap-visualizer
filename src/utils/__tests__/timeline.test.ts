@@ -31,7 +31,13 @@ import {
   smoothPolylineCatmullRom,
 } from '../routeAnimation';
 import { buildSampleTimelineJson } from '../sampleData';
+import { DARK_MAP_PALETTE, buildMapBaseStyle } from '../mapStyles';
+import {
+  computeSummaryCardMetrics,
+  formatDistanceScaleComparison,
+} from '../summaryImageRenderer';
 import { parseTimelineFiles } from '../timelineParser';
+import { computeVideoExportTiming } from '../videoExporter';
 
 describe('geo & offline Japan 1,751-municipality point-in-polygon lookup', () => {
   it('parses Android degree string, iOS geo URI, and Takeout E7 coordinates', () => {
@@ -877,5 +883,75 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(detectAllTrips(workData, h, 10, {}, [], [], { includeWorkVisits: true })).toHaveLength(
       1
     );
+  });
+
+  it('builds high-contrast dark map styles, non-truncated video export timing, and Year-in-Review summary metrics', () => {
+    // 1. Dark mode sea vs land separation
+    const darkStyle = buildMapBaseStyle('dark', 'cinema');
+    const bgLayer = darkStyle.layers.find((l) => l.id === 'bg-ocean');
+    const landLayer = darkStyle.layers.find((l) => l.id === 'japan-land-dark-fill');
+    const borderLayer = darkStyle.layers.find((l) => l.id === 'japan-land-dark-border');
+    expect(bgLayer).toBeDefined();
+    expect(landLayer).toBeDefined();
+    expect(borderLayer).toBeDefined();
+    expect(DARK_MAP_PALETTE.oceanBg).not.toBe(DARK_MAP_PALETTE.landFill);
+
+    // 2. Video export timing preserves full duration + closing overview hold (never truncating around ~3s)
+    const periodTiming = computeVideoExportTiming({
+      isPeriodTrack: true,
+      outingCount: 8,
+      recommendedExtraMs: 2200,
+      speed: 1,
+    });
+    expect(periodTiming.animDurationMs).toBeGreaterThanOrEqual(10000);
+    expect(periodTiming.closingHoldMs).toBeGreaterThanOrEqual(450);
+    expect(periodTiming.totalRecordMs).toBe(
+      periodTiming.animDurationMs + periodTiming.closingHoldMs
+    );
+
+    const fastTiming = computeVideoExportTiming({
+      isPeriodTrack: false,
+      outingCount: 1,
+      speed: 2,
+    });
+    expect(fastTiming.animDurationMs).toBeGreaterThanOrEqual(4500);
+
+    // 3. Year-in-Review SNS summary card metrics + distance scale comparison
+    const sample = buildSampleTimelineJson();
+    const parsed = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
+    const home = detectHomeBase(parsed);
+    const all30 = detectAllTrips(parsed, home, 30, {});
+    const analytics2025 = computeTimelineAnalytics(
+      parsed,
+      { mode: 'year', year: 2025, month: 1 },
+      home,
+      all30,
+      {}
+    );
+    const areas2025 = aggregateOutingAreas(analytics2025.trips);
+    const summaryMetrics = computeSummaryCardMetrics({
+      period: { mode: 'year', year: 2025, month: 1 },
+      trips: analytics2025.trips,
+      prefectures: areas2025.prefectures,
+      overseasCountries: areas2025.overseasCountries,
+      municipalities: areas2025.municipalities,
+      totalPeriodDistanceKm: analytics2025.totalDistanceKm,
+      timeSeries: analytics2025.timeSeries,
+      transportStats: analytics2025.transportStats,
+      homeBase: home,
+      hideHomeVicinity: true,
+      overnightOnly: false,
+      thresholdKm: 30,
+    });
+
+    expect(summaryMetrics.eyebrow).toBe('2025 YEAR IN REVIEW');
+    expect(summaryMetrics.totalDistanceKm).toBeGreaterThan(1000);
+    expect(summaryMetrics.outingDays).toBeGreaterThan(0);
+    expect(summaryMetrics.prefectureCount).toBeGreaterThan(0);
+    expect(summaryMetrics.municipalityCount).toBeGreaterThan(0);
+    expect(summaryMetrics.monthlyBars).toHaveLength(12);
+    expect(summaryMetrics.overnightTrips).toBeGreaterThan(0);
+    expect(formatDistanceScaleComparison(4500)).toContain('日本列島');
+    expect(formatDistanceScaleComparison(25000)).toContain('地球');
   });
 });

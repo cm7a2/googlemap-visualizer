@@ -667,47 +667,22 @@ export function drawGlowingTrajectory({
     }
   }
 
-  // 5. Municipality Stops:
-  // - Overnight stays (orange) are ALWAYS visible (even before reached, brightening with ripples on arrival)
-  // - Non-overnight stays (teal/sky) appear while zoomed in on arrival and fade smoothly out via visibilityAlpha
+  // 5. Municipality Stops (Pins are ALWAYS permanently visible so every spot can be tapped for details!):
+  // - Non-overnight pins (teal/sky) stay permanently visible (their text callouts still fade out cleanly in step 5b)
+  // - Overnight pins (warm orange) draw on top so lodging destinations stand out immediately
   const projectedStops = frame.stopStates.map((stop) => ({
     stop,
     pt: project([stop.center.lng, stop.center.lat]),
   }));
 
-  for (const { stop, pt } of projectedStops) {
+  // Draw non-overnight pins first, then overnight pins on top
+  const pinDrawOrder = [...projectedStops].sort(
+    (a, b) => Number(a.stop.isOvernight) - Number(b.stop.isOvernight)
+  );
+
+  for (const { stop, pt } of pinDrawOrder) {
     if (pt.x < -40 || pt.x > width + 40 || pt.y < -40 || pt.y > height + 40) continue;
 
-    if (stop.isOvernight && !stop.reached) {
-      // Overnight orange pin is permanently visible from frame 0
-      ctx.save();
-      const glowR = 13.5 * s;
-      const grad = ctx.createRadialGradient(pt.x, pt.y, 1 * s, pt.x, pt.y, glowR);
-      grad.addColorStop(0, '#fb923c');
-      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = grad;
-      ctx.globalAlpha = isDark ? 0.52 : 0.32;
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, glowR, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.globalAlpha = 0.92;
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 5.4 * s, 0, Math.PI * 2);
-      ctx.fillStyle = '#f97316';
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.9 * s;
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
-      continue;
-    }
-
-    if (!stop.reached || stop.visibilityAlpha <= 0.01) {
-      continue;
-    }
-
-    const pinAlpha = stop.isOvernight ? 1 : stop.visibilityAlpha;
     const pinPrimary = stop.isOvernight
       ? '#f97316' // Warm orange for overnight stays
       : stop.isDomestic
@@ -719,12 +694,37 @@ export function drawGlowingTrajectory({
         ? '#14b8a6'
         : '#38bdf8';
 
+    if (!stop.reached) {
+      // Permanently visible pin before beam arrival (overnight = bold orange, day-visit = crisp teal/sky)
+      ctx.save();
+      const glowR = (stop.isOvernight ? 13.5 : 9.5) * s;
+      const grad = ctx.createRadialGradient(pt.x, pt.y, 1 * s, pt.x, pt.y, glowR);
+      grad.addColorStop(0, pinGlow);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = grad;
+      ctx.globalAlpha = stop.isOvernight ? (isDark ? 0.52 : 0.32) : isDark ? 0.34 : 0.2;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, glowR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = stop.isOvernight ? 0.92 : 0.78;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, (stop.isOvernight ? 5.4 : 3.9) * s, 0, Math.PI * 2);
+      ctx.fillStyle = stop.isOvernight ? '#f97316' : isDark ? '#e2f9f5' : pinPrimary;
+      ctx.strokeStyle = stop.isOvernight ? '#ffffff' : isDark ? pinPrimary : '#ffffff';
+      ctx.lineWidth = (stop.isOvernight ? 1.9 : 1.55) * s;
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      continue;
+    }
+
     // Expanding light rings on arrival
     if (stop.rippleProgress >= 0 && stop.rippleProgress <= 1.0) {
       ctx.save();
       if (isDark) ctx.globalCompositeOperation = 'lighter';
       const easeOut = 1 - Math.pow(1 - stop.rippleProgress, 3);
-      const alpha = (1 - stop.rippleProgress) * 0.9 * pinAlpha;
+      const alpha = (1 - stop.rippleProgress) * 0.9;
 
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, (7 + easeOut * 34) * s, 0, Math.PI * 2);
@@ -739,34 +739,46 @@ export function drawGlowingTrajectory({
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, (5 + e2 * 24) * s, 0, Math.PI * 2);
         ctx.strokeStyle = stop.isOvernight ? '#fde68a' : '#bae6fd';
-        ctx.globalAlpha = (1 - p2) * 0.72 * pinAlpha;
+        ctx.globalAlpha = (1 - p2) * 0.72;
         ctx.lineWidth = 1.6 * s;
         ctx.stroke();
       }
       ctx.restore();
     }
 
-    // Illuminated destination pin beacon
+    // Illuminated destination pin beacon (permanent — never fades to 0!)
     const stopGlow = stop.isOvernight ? (overnightGlows?.[stop.code] ?? 0) : 0;
+    const activeDayBoost = !stop.isOvernight ? stop.visibilityAlpha * 0.25 : 0;
     ctx.save();
-    const glowR = (stop.isOvernight ? 16 + stopGlow * 10 : 12.5) * s;
+    const glowR = (stop.isOvernight ? 16 + stopGlow * 10 : 10.5 + activeDayBoost * 8) * s;
     const grad = ctx.createRadialGradient(pt.x, pt.y, 1 * s, pt.x, pt.y, glowR);
     grad.addColorStop(0, stopGlow > 0.15 ? '#fde68a' : pinGlow);
     grad.addColorStop(0.55, pinGlow);
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
-    ctx.globalAlpha = Math.min(1, (isDark ? 0.78 : 0.48) + stopGlow * 0.25) * pinAlpha;
+    ctx.globalAlpha = Math.min(
+      1,
+      stop.isOvernight
+        ? (isDark ? 0.78 : 0.48) + stopGlow * 0.25
+        : (isDark ? 0.5 : 0.3) + activeDayBoost
+    );
     ctx.beginPath();
     ctx.arc(pt.x, pt.y, glowR, 0, Math.PI * 2);
     ctx.fill();
 
-    // Crisp pin core (overnight pins are slightly larger warm orange with crisp white ring)
-    ctx.globalAlpha = pinAlpha;
+    // Crisp pin core (overnight pins are larger warm orange; day-visit pins remain crisp teal/sky)
+    ctx.globalAlpha = stop.isOvernight ? 1 : 0.94;
     ctx.beginPath();
-    ctx.arc(pt.x, pt.y, (stop.isOvernight ? 5.8 + stopGlow * 1.1 : 4.5) * s, 0, Math.PI * 2);
+    ctx.arc(
+      pt.x,
+      pt.y,
+      (stop.isOvernight ? 5.8 + stopGlow * 1.1 : 4.2 + activeDayBoost * 1.4) * s,
+      0,
+      Math.PI * 2
+    );
     ctx.fillStyle = stop.isOvernight ? '#f97316' : isDark ? '#ffffff' : pinPrimary;
     ctx.strokeStyle = stop.isOvernight ? '#ffffff' : isDark ? pinPrimary : '#ffffff';
-    ctx.lineWidth = (2 + stopGlow * 0.6) * s;
+    ctx.lineWidth = (stop.isOvernight ? 2 + stopGlow * 0.6 : 1.8) * s;
     ctx.fill();
     ctx.stroke();
     ctx.restore();

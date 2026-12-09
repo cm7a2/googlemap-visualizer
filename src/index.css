@@ -2592,11 +2592,6 @@ a:focus-visible {
     align-items: start;
   }
 
-  .outing-map-stage {
-    position: sticky;
-    top: 122px;
-  }
-
   .modern-map-canvas {
     height: 540px;
   }
@@ -2843,6 +2838,371 @@ a:focus-visible {
   font-size: 0.68rem;
   color: #94a3b8;
 }
+
+/* =========================================================
+   Persistent Bottom Tab Navigation (Desktop + Mobile)
+   ========================================================= */
+.tabbed-main-content {
+  padding-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom, 0px) + 32px) !important;
+}
+
+.app-bottom-tabs {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-top: 1px solid var(--border-hairline);
+  box-shadow: 0 -4px 20px rgba(22, 32, 44, 0.06);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.app-shell.animation-tab-active .app-bottom-tabs {
+  background: rgba(8, 16, 30, 0.94);
+  border-top-color: rgba(148, 184, 222, 0.16);
+  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.42);
+}
+
+.app-bottom-tabs-inner {
+  max-width: 720px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.app-bottom-tab-btn {
+  position: relative;
+  border: none;
+  background: transparent;
+  min-height: 52px;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  padding: 5px 6px;
+  transition: background-color 150ms ease, color 150ms ease, transform 120ms ease;
+}
+
+.app-bottom-tab-btn:hover {
+  color: var(--ink-primary);
+  background: rgba(22, 32, 44, 0.04);
+}
+
+.app-bottom-tab-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.app-shell.animation-tab-active .app-bottom-tab-btn {
+  color: #94a3b8;
+}
+
+.app-shell.animation-tab-active .app-bottom-tab-btn:hover {
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.app-shell.animation-tab-active .app-bottom-tab-btn.active {
+  color: #5eead4;
+  background: rgba(45, 212, 191, 0.16);
+}
+
+.tab-count-badge {
+  position: absolute;
+  top: 5px;
+  right: max(12px, calc(50% - 34px));
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 0.64rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.app-bottom-tab-btn.active .tab-count-badge {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.app-shell.animation-tab-active .tab-count-badge {
+  background: rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+}
+
+@media (min-width: 768px) {
+  .app-bottom-tab-btn {
+    flex-direction: row;
+    gap: 7px;
+    min-height: 46px;
+    font-size: 0.84rem;
+  }
+
+  .tab-count-badge {
+    position: static;
+    margin-left: 2px;
+  }
+}
+
+/* =========================================================
+   Embedded Trajectory Animation Tab Page
+   ========================================================= */
+.app-shell.animation-tab-active {
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.animation-tab-main {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  margin-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom, 0px));
+  position: relative;
+  background: #050c18;
+  overflow: hidden;
+}
+
+.cinema-tab-shell {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: #050c18;
+  display: flex;
+  flex-direction: column;
+}
+
+.cinema-tab-shell .cinema-telemetry-hud {
+  top: 14px;
+  left: 14px;
+}
+
+.cinema-tab-shell .cinema-top-actions {
+  top: 14px;
+  right: 14px;
+}
+
+.cinema-tab-shell .cinema-playback-dock {
+  bottom: 14px;
+}
+
+@media (max-width: 640px) {
+  .cinema-tab-shell .cinema-telemetry-hud {
+    top: 10px;
+    left: 10px;
+    max-width: calc(100vw - 20px);
+  }
+
+  .cinema-tab-shell .cinema-top-actions {
+    top: auto;
+    bottom: 68px;
+    left: 10px;
+    right: 10px;
+    justify-content: space-between;
+  }
+
+  .cinema-tab-shell .cinema-playback-dock {
+    bottom: 10px;
+  }
+}
+
+.cinema-period-return-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(94, 234, 212, 0.36);
+  background: rgba(10, 17, 30, 0.8);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #5eead4;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.cinema-period-return-btn:hover:not(:disabled) {
+  background: rgba(15, 118, 110, 0.45);
+  border-color: rgba(94, 234, 212, 0.7);
+}
+
+.animation-empty-stage {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: var(--bg-canvas);
+}
+
+.animation-empty-card {
+  max-width: 440px;
+  width: 100%;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 28px 24px;
+}
+
+/* =========================================================
+   Outing List Page & Overnight-Only Filter
+   ========================================================= */
+.outing-list-page {
+  max-height: none !important;
+  overflow: visible;
+}
+
+.outing-list-page .outing-cards-scroll {
+  overflow-y: visible;
+  padding: 14px;
+}
+
+.outing-cards-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+@media (min-width: 860px) {
+  .outing-cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+.overnight-filter-chip.active {
+  border-color: rgba(234, 88, 12, 0.48);
+  background: rgba(249, 115, 22, 0.11);
+  color: #c2410c;
+}
+
+.overnight-filter-chip.active .toggle-track {
+  background: #ea580c;
+}
+
+.trip-badge.overnight {
+  background: rgba(249, 115, 22, 0.14);
+  color: #c2410c;
+}
+
+/* =========================================================
+   SNS Year-in-Review Summary Image Card
+   ========================================================= */
+.summary-poster-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.summary-poster-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.summary-poster-body {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 18px;
+  align-items: start;
+}
+
+@media (min-width: 900px) {
+  .summary-poster-body {
+    grid-template-columns: 320px minmax(0, 1fr);
+    gap: 24px;
+  }
+}
+
+.summary-poster-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.summary-control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.summary-control-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.summary-poster-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.summary-poster-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-hover);
+  font-size: 0.79rem;
+  font-weight: 600;
+}
+
+.summary-poster-preview-stage {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.summary-poster-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 14px;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.22);
+}
+
+.summary-poster-canvas.aspect-story {
+  max-width: 320px;
+}
+
+.summary-poster-canvas.aspect-feed {
+  max-width: 390px;
+}
+
+.summary-poster-canvas.aspect-square {
+  max-width: 440px;
+}
+
 
 
 

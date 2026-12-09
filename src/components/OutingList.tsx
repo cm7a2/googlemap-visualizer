@@ -7,6 +7,7 @@ import {
   EyeOff,
   Globe,
   MapPin,
+  Moon,
   Play,
   Shield,
   X,
@@ -35,10 +36,13 @@ interface OutingListProps {
   thresholdKm: number;
   selectedTripId: string | null;
   areaFilter: { kind: 'pref'; value: string } | { kind: 'muni'; value: string } | null;
+  overnightOnly: boolean;
+  overnightTripCount: number;
   workBases: WorkBaseInfo[];
   excludedAreas: Array<{ code: string; label: string }>;
   excludeWorkplaces: boolean;
   hideHomeVicinity: boolean;
+  onToggleOvernightOnly: () => void;
   onToggleExcludeWorkplaces: () => void;
   onToggleHideHomeVicinity: () => void;
   onSelectTrip: (trip: DetectedTrip) => void;
@@ -58,10 +62,13 @@ export function OutingList({
   thresholdKm,
   selectedTripId,
   areaFilter,
+  overnightOnly,
+  overnightTripCount,
   workBases,
   excludedAreas,
   excludeWorkplaces,
   hideHomeVicinity,
+  onToggleOvernightOnly,
   onToggleExcludeWorkplaces,
   onToggleHideHomeVicinity,
   onSelectTrip,
@@ -73,11 +80,11 @@ export function OutingList({
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   return (
-    <aside className="outing-list-panel" aria-label="おでかけ一覧">
-      {/* Area Grouping Filter (都道府県 / 市区町村) */}
+    <section className="outing-list-panel outing-list-page" aria-label="おでかけ先一覧">
+      {/* Area Grouping Filter (都道府県 / 市区町村) + 宿泊のみ */}
       <div className="outing-area-filter">
         <div className="outing-panel-head">
-          <strong style={{ fontSize: '0.93rem' }}>
+          <strong style={{ fontSize: '0.96rem' }}>
             おでかけ先 ({filteredTrips.length}件)
           </strong>
           <div className="segmented" role="tablist" aria-label="エリア集計単位">
@@ -176,7 +183,23 @@ export function OutingList({
           )}
         </div>
 
-        <div className="work-exclude-bar" role="group" aria-label="表示・プライバシー設定">
+        <div className="work-exclude-bar" role="group" aria-label="フィルタ・プライバシー設定">
+          <button
+            id="toggle-overnight-only"
+            type="button"
+            role="switch"
+            aria-checked={overnightOnly}
+            className={`privacy-toggle-chip overnight-filter-chip ${overnightOnly ? 'active' : ''}`}
+            title="宿泊を伴うおでかけのみを表示します"
+            onClick={onToggleOvernightOnly}
+          >
+            <Moon size={12} aria-hidden="true" />
+            <span className="tabular">宿泊のみ ({overnightTripCount})</span>
+            <span className="toggle-track" aria-hidden="true">
+              <span className="toggle-thumb" />
+            </span>
+          </button>
+
           <button
             id="toggle-exclude-work"
             type="button"
@@ -236,13 +259,17 @@ export function OutingList({
           <div className="empty-state" style={{ padding: '32px 16px' }}>
             この条件に該当するおでかけ記録が見つかりませんでした。
             <br />
-            判定距離（現在 {thresholdKm}km+）を下げるか、期間を変更してみてください。
+            {overnightOnly
+              ? '「宿泊のみ」フィルタを解除するか、期間を変更してみてください。'
+              : `判定距離（現在 ${thresholdKm}km+）を下げるか、期間を変更してみてください。`}
           </div>
         ) : (
-          <div className="outing-cards-stack">
+          <div className="outing-cards-grid">
             {filteredTrips.map((trip) => {
               const isSelected = selectedTripId === trip.id;
               const isExpanded = expandedId === trip.id;
+              const isOvernight =
+                trip.nights > 0 || trip.municipalities.some((m) => m.isOvernight);
               return (
                 <article
                   key={trip.id}
@@ -267,7 +294,7 @@ export function OutingList({
                         <span className="trip-date tabular">
                           {formatDateRangeJP(trip.startDate, trip.endDate)}
                         </span>
-                        <span className="trip-badge">
+                        <span className={`trip-badge ${isOvernight ? 'overnight' : ''}`}>
                           {formatTripDurationBadge(trip.days, trip.nights)}
                         </span>
                         {trip.isInternational && (
@@ -398,6 +425,6 @@ export function OutingList({
           </div>
         )}
       </div>
-    </aside>
+    </section>
   );
 }
