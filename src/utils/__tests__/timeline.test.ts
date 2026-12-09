@@ -808,6 +808,77 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(sAt.overnightGlows[firstGlowNode.stopCode]).toBeGreaterThan(0.95);
   });
 
+  it('applies north-up start/end framing and smooth dual-axis rotation across off / subtle / dynamic modes', () => {
+    const sample = buildSampleTimelineJson();
+    const parsed = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
+    const home = detectHomeBase(parsed);
+    const all50 = detectAllTrips(parsed, home, 50, {});
+    const trips2025 = all50.filter((t) => t.startDate.startsWith('2025'));
+    const yearTrack = buildPeriodOutingTrack(trips2025, home, '2025年のおでかけ軌跡')!;
+
+    const northOverview = { lng: 136.5, lat: 34.5, zoom: 4.5, pitch: 18, bearing: 0 };
+    const vw = 375;
+    const vh = 667;
+
+    const planOff = buildCinemaCameraPlan(yearTrack, northOverview, { width: vw, height: vh }, 'off');
+    const planSubtle = buildCinemaCameraPlan(yearTrack, northOverview, { width: vw, height: vh }, 'subtle');
+    const planDynamic = buildCinemaCameraPlan(yearTrack, northOverview, { width: vw, height: vh }, 'dynamic');
+
+    // All three presets start and end strictly facing due north (bearing 0°) at overview pitch (18°)
+    for (const plan of [planOff, planSubtle, planDynamic]) {
+      expect(sampleCinemaCamera(plan, 0).pose).toEqual(northOverview);
+      expect(sampleCinemaCamera(plan, 1).pose).toEqual(northOverview);
+    }
+
+    const inspectPlan = (plan: ReturnType<typeof buildCinemaCameraPlan>) => {
+      let maxAbsBearing = 0;
+      let maxBearingStep = 0;
+      let maxPitch = 0;
+      for (let k = 0; k <= 100; k++) {
+        const cur = sampleCinemaCamera(plan, k / 100);
+        maxAbsBearing = Math.max(maxAbsBearing, Math.abs(cur.pose.bearing));
+        maxPitch = Math.max(maxPitch, cur.pose.pitch);
+        if (k > 0) {
+          const prev = sampleCinemaCamera(plan, (k - 1) / 100);
+          maxBearingStep = Math.max(maxBearingStep, Math.abs(cur.pose.bearing - prev.pose.bearing));
+        }
+        // Moving head orb stays safely within the rotated frame
+        const f = sampleCinemaFrame(yearTrack, cur.routeProgress);
+        const worldPx = 512 * Math.pow(2, cur.pose.zoom);
+        const dxPx = (lngToMercatorX(f.headPoint[0]) - lngToMercatorX(cur.pose.lng)) * worldPx;
+        const dyPx = (latToMercatorY(f.headPoint[1]) - latToMercatorY(cur.pose.lat)) * worldPx;
+        const rad = (-cur.pose.bearing * Math.PI) / 180;
+        const rx = Math.abs(dxPx * Math.cos(rad) - dyPx * Math.sin(rad));
+        const ry = Math.abs(dxPx * Math.sin(rad) + dyPx * Math.cos(rad));
+        expect(rx).toBeLessThan(vw * 0.48);
+        expect(ry).toBeLessThan(vh * 0.46);
+      }
+      return { maxAbsBearing, maxBearingStep, maxPitch };
+    };
+
+    const statsOff = inspectPlan(planOff);
+    const statsSubtle = inspectPlan(planSubtle);
+    const statsDynamic = inspectPlan(planDynamic);
+
+    // OFF: strictly north-up (bearing 0°) throughout the entire playback
+    expect(statsOff.maxAbsBearing).toBe(0);
+    expect(statsOff.maxPitch).toBeLessThanOrEqual(25);
+
+    // SUBTLE: smooth gentle XY rotation (within ±18° bearing, ~45° pitch)
+    expect(statsSubtle.maxAbsBearing).toBeGreaterThan(2);
+    expect(statsSubtle.maxAbsBearing).toBeLessThanOrEqual(18.5);
+    expect(statsSubtle.maxBearingStep).toBeLessThan(3.5);
+    expect(statsSubtle.maxPitch).toBeGreaterThan(40);
+    expect(statsSubtle.maxPitch).toBeLessThanOrEqual(52);
+
+    // DYNAMIC: noticeably stronger dual-axis rotation than subtle (within ±38° bearing, <= 59° pitch)
+    expect(statsDynamic.maxAbsBearing).toBeGreaterThan(statsSubtle.maxAbsBearing + 3);
+    expect(statsDynamic.maxAbsBearing).toBeLessThanOrEqual(38.5);
+    expect(statsDynamic.maxBearingStep).toBeLessThan(6.5);
+    expect(statsDynamic.maxPitch).toBeGreaterThan(50);
+    expect(statsDynamic.maxPitch).toBeLessThanOrEqual(59.1);
+  });
+
   it('prevents overlapping visible callouts, masks routes within 5km of home, and toggles workplace exclusion', () => {
     // 1. Overlapping clamped callouts are cleanly resolved with zero overlap
     const stacked = [

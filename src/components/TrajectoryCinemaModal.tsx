@@ -6,6 +6,7 @@ import {
   Layers,
   Loader2,
   Moon,
+  Orbit,
   Pause,
   Play,
   RotateCcw,
@@ -26,11 +27,13 @@ import {
 } from 'react';
 import type { HomeBaseInfo } from '../utils/analytics';
 import {
+  CAMERA_ROTATION_PRESETS,
   buildCinemaCameraPlan,
   evaluateTimelineProgress,
   sampleCinemaCamera,
   timelineToRouteProgress,
   type CameraPose,
+  type CameraRotationMode,
   type CinemaCameraPlan,
 } from '../utils/cinemaCamera';
 import {
@@ -58,6 +61,7 @@ import {
 
 export type CinemaMapTheme = MapTheme;
 export type CinemaPlaybackSpeed = 0.5 | 0.75 | 1 | 2;
+export type CinemaRotationMode = CameraRotationMode;
 
 export interface CinemaOutingNav {
   currentIndex: number;
@@ -79,6 +83,8 @@ interface TrajectoryCinemaModalProps {
   onThemeChange?: (theme: CinemaMapTheme) => void;
   initialSpeed?: CinemaPlaybackSpeed;
   onSpeedChange?: (speed: CinemaPlaybackSpeed) => void;
+  initialRotationMode?: CinemaRotationMode;
+  onRotationModeChange?: (mode: CinemaRotationMode) => void;
   /** When true, renders inline as the Trajectory Animation tab page above the bottom nav bar */
   embedded?: boolean;
   /** Label/callback to jump back from a single outing track to the full period track */
@@ -95,6 +101,8 @@ export function TrajectoryCinemaModal({
   onThemeChange,
   initialSpeed = 1,
   onSpeedChange,
+  initialRotationMode = 'subtle',
+  onRotationModeChange,
   embedded = false,
   periodSwitchLabel,
   onSwitchToPeriod,
@@ -123,6 +131,17 @@ export function TrajectoryCinemaModal({
 
   const [isPlaying, setIsPlaying] = useState(!prefersReducedMotion);
   const [autoCamera, setAutoCamera] = useState(true);
+  const [rotationMode, setRotationModeState] = useState<CinemaRotationMode>(initialRotationMode);
+  const setRotationMode = useCallback(
+    (updater: CinemaRotationMode | ((curr: CinemaRotationMode) => CinemaRotationMode)) => {
+      setRotationModeState((curr) => {
+        const next = typeof updater === 'function' ? updater(curr) : updater;
+        onRotationModeChange?.(next);
+        return next;
+      });
+    },
+    [onRotationModeChange]
+  );
   const [speed, setSpeedState] = useState<PlaybackSpeed>(initialSpeed);
   const setSpeed = useCallback(
     (updater: PlaybackSpeed | ((curr: PlaybackSpeed) => PlaybackSpeed)) => {
@@ -175,6 +194,8 @@ export function TrajectoryCinemaModal({
   const progressRef = useRef(prefersReducedMotion ? 1 : 0);
   const isPlayingRef = useRef(!prefersReducedMotion);
   const autoCameraRef = useRef(true);
+  const rotationModeRef = useRef<CinemaRotationMode>(initialRotationMode);
+  const overviewPoseRef = useRef<CameraPose | null>(null);
   const cameraPlanRef = useRef<CinemaCameraPlan | null>(null);
   const fixedCalloutsRef = useRef<Map<string, FixedCalloutOffset> | undefined>(undefined);
   const renderedCalloutsRef = useRef<RenderedCalloutHit[]>([]);
@@ -190,6 +211,10 @@ export function TrajectoryCinemaModal({
   useEffect(() => {
     speedRef.current = speed;
   }, [speed]);
+
+  useEffect(() => {
+    rotationModeRef.current = rotationMode;
+  }, [rotationMode]);
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -379,13 +404,15 @@ export function TrajectoryCinemaModal({
     if (!mapContainerRef.current || mapRef.current) return;
 
     styleReadyRef.current = false;
+    overviewPoseRef.current = null;
     cameraPlanRef.current = null;
     fixedCalloutsRef.current = undefined;
     lastCameraPoseRef.current = null;
 
     let hasFittedOnce = false;
-    const OVERVIEW_PITCH = 38;
-    const OVERVIEW_BEARING = -6;
+    // Start and end due north (bearing 0°) with a subtle bird's-eye angle (18°)
+    const OVERVIEW_PITCH = 18;
+    const OVERVIEW_BEARING = 0;
 
     let map: maplibregl.Map;
     try {
@@ -458,11 +485,17 @@ export function TrajectoryCinemaModal({
       const canvas = overlayCanvasRef.current;
       const cssW = canvas?.clientWidth || window.innerWidth;
       const cssH = canvas?.clientHeight || window.innerHeight;
+      overviewPoseRef.current = overviewPose;
       lastCameraPoseRef.current = overviewPose;
-      cameraPlanRef.current = buildCinemaCameraPlan(track, overviewPose, {
-        width: cssW,
-        height: cssH,
-      });
+      cameraPlanRef.current = buildCinemaCameraPlan(
+        track,
+        overviewPose,
+        {
+          width: cssW,
+          height: cssH,
+        },
+        rotationModeRef.current
+      );
 
       // Pre-solve fixed callout relative offsets ONCE at the full-overview framing so labels never flip during zoom/pan!
       if (canvas) {
@@ -536,6 +569,26 @@ export function TrajectoryCinemaModal({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track]);
+
+  // Rebuild camera plan immediately when the user switches camera rotation strength (OFF / 弱 / 強)
+  useEffect(() => {
+    const overviewPose = overviewPoseRef.current;
+    if (!overviewPose) return;
+    if (cameraPlanRef.current?.rotationMode === rotationMode) return;
+
+    const canvas = overlayCanvasRef.current;
+    const cssW = canvas?.clientWidth || window.innerWidth;
+    const cssH = canvas?.clientHeight || window.innerHeight;
+    cameraPlanRef.current = buildCinemaCameraPlan(
+      track,
+      overviewPose,
+      { width: cssW, height: cssH },
+      rotationMode
+    );
+    lastCameraPoseRef.current = null;
+    applyCameraForTimeline(progressRef.current);
+    renderOverlayFrame(progressRef.current, performance.now(), false);
+  }, [rotationMode, track, applyCameraForTimeline, renderOverlayFrame]);
 
   // Switch theme inside cinema modal
   const prevThemeRef = useRef<MapTheme>(theme);
@@ -691,6 +744,10 @@ export function TrajectoryCinemaModal({
     setSpeed((curr) => (curr === 0.5 ? 0.75 : curr === 0.75 ? 1 : curr === 1 ? 2 : 0.5));
   };
 
+  const cycleRotationMode = () => {
+    setRotationMode((curr) => (curr === 'subtle' ? 'dynamic' : curr === 'dynamic' ? 'off' : 'subtle'));
+  };
+
   const handleDismissExportedVideo = () => {
     if (exportedVideoUrlRef.current) {
       URL.revokeObjectURL(exportedVideoUrlRef.current);
@@ -738,6 +795,7 @@ export function TrajectoryCinemaModal({
         isDark: theme === 'dark',
         aspect: videoAspect,
         speed,
+        rotationMode,
         onProgress: (pct) => setExportPercent(pct),
         signal: controller.signal,
       });
@@ -1303,6 +1361,7 @@ export function TrajectoryCinemaModal({
               gap: 4,
               padding: '0 9px',
               width: 'auto',
+              whiteSpace: 'nowrap',
               borderColor: autoCamera ? 'rgba(45, 212, 191, 0.7)' : undefined,
               color: autoCamera ? '#5eead4' : undefined,
             }}
@@ -1313,11 +1372,46 @@ export function TrajectoryCinemaModal({
           </button>
 
           <button
+            id="cinema-rotation"
+            type="button"
+            className={`playback-speed-btn ${rotationMode !== 'off' ? 'active' : ''}`}
+            title={`${CAMERA_ROTATION_PRESETS[rotationMode].title}（クリックで切替: 回転:弱 → 回転:強 → 回転OFF）`}
+            aria-label={`カメラ回転設定: ${CAMERA_ROTATION_PRESETS[rotationMode].label}`}
+            disabled={isExporting}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '0 9px',
+              width: 'auto',
+              whiteSpace: 'nowrap',
+              borderColor:
+                rotationMode === 'dynamic'
+                  ? 'rgba(56, 189, 248, 0.82)'
+                  : rotationMode === 'subtle'
+                    ? 'rgba(45, 212, 191, 0.65)'
+                    : undefined,
+              color:
+                rotationMode === 'dynamic'
+                  ? '#7dd3fc'
+                  : rotationMode === 'subtle'
+                    ? '#5eead4'
+                    : undefined,
+            }}
+            onClick={cycleRotationMode}
+          >
+            <Orbit size={13} aria-hidden="true" />
+            <span style={{ fontSize: '0.72rem' }}>
+              {CAMERA_ROTATION_PRESETS[rotationMode].label}
+            </span>
+          </button>
+
+          <button
             id="cinema-speed"
             type="button"
             className="playback-speed-btn tabular"
             title="再生速度切替（0.5x / 0.75x / 1x / 2x）"
-            style={{ minWidth: 48, padding: '0 8px', whiteSpace: 'nowrap' }}
+            style={{ minWidth: 44, padding: '0 8px', whiteSpace: 'nowrap' }}
             disabled={isExporting}
             onClick={cycleSpeed}
           >

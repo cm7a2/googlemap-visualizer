@@ -2547,7 +2547,7 @@ a:focus-visible {
   bottom: max(18px, env(safe-area-inset-bottom));
   transform: translateX(-50%);
   z-index: 10;
-  width: min(580px, calc(100vw - 32px));
+  width: min(640px, calc(100vw - 24px));
   padding: 10px 14px;
   border-radius: 999px;
   background: rgba(10, 17, 30, 0.82);
@@ -2557,7 +2557,7 @@ a:focus-visible {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 /* =========================================================
@@ -2643,6 +2643,28 @@ a:focus-visible {
 
   .cinema-aspect-select {
     max-width: 112px;
+  }
+
+  .cinema-playback-dock {
+    width: calc(100vw - 20px);
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .cinema-playback-dock .playback-icon-btn {
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+  }
+
+  .cinema-playback-dock .playback-slider {
+    min-width: 40px;
+  }
+
+  .cinema-playback-dock .playback-speed-btn {
+    flex-shrink: 0;
+    padding: 0 7px !important;
+    font-size: 0.7rem;
   }
 }
 

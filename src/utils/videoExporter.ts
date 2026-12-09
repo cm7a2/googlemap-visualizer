@@ -4,6 +4,7 @@ import {
   buildCinemaCameraPlan,
   sampleCinemaCamera,
   type CameraPose,
+  type CameraRotationMode,
 } from './cinemaCamera';
 import {
   buildFixedCalloutOffsets,
@@ -136,6 +137,7 @@ export interface ExportVideoOptions {
   isDark: boolean;
   aspect: VideoAspectId;
   speed?: number;
+  rotationMode?: CameraRotationMode;
   durationMs?: number;
   onProgress?: (percent: number) => void;
   signal?: AbortSignal;
@@ -280,6 +282,7 @@ export async function exportTrajectoryVideo({
   isDark,
   aspect,
   speed = 1,
+  rotationMode = 'subtle',
   durationMs,
   onProgress,
   signal,
@@ -361,8 +364,9 @@ export async function exportTrajectoryVideo({
     const [[minLng, minLat], [maxLng, maxLat]] = track.bounds;
     const maxHalfW = Math.max(0, cssW / 2 - 48);
     const maxHalfH = Math.max(0, cssH / 2 - 48);
-    const exportPitch = 38;
-    const exportBearing = -6;
+    // Start and end due north (bearing 0°) with a subtle bird's-eye angle (18°)
+    const exportPitch = 18;
+    const exportBearing = 0;
     const exportPadding = {
       top: Math.min(maxHalfH, cropTop + hudSafeTop),
       bottom: Math.min(maxHalfH, cropTop + safeBottom),
@@ -416,10 +420,15 @@ export async function exportTrajectoryVideo({
       pitch: exportPitch,
       bearing: exportBearing,
     };
-    const cameraPlan = buildCinemaCameraPlan(track, exportOverview, {
-      width: cropW,
-      height: cropH,
-    });
+    const cameraPlan = buildCinemaCameraPlan(
+      track,
+      exportOverview,
+      {
+        width: cropW,
+        height: cropH,
+      },
+      rotationMode
+    );
 
     // Clamp source crop rect strictly inside integer canvas bounds (prevents Safari IndexSizeError!)
     const srcX = Math.max(0, Math.min(mapCanvas.width - 1, Math.floor(cropLeft * devScaleX)));

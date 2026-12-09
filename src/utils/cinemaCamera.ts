@@ -1,5 +1,43 @@
 import type { AnimatedOutingTrack } from './routeAnimation';
 
+export type CameraRotationMode = 'off' | 'subtle' | 'dynamic';
+
+export interface CameraRotationPreset {
+  id: CameraRotationMode;
+  label: string;
+  title: string;
+  maxBearingDeg: number;
+  followPitch: number;
+  pitchBreathDeg: number;
+}
+
+export const CAMERA_ROTATION_PRESETS: Record<CameraRotationMode, CameraRotationPreset> = {
+  off: {
+    id: 'off',
+    label: '回転OFF',
+    title: 'カメラ回転なし（北向きのまま追従）',
+    maxBearingDeg: 0,
+    followPitch: 24,
+    pitchBreathDeg: 0,
+  },
+  subtle: {
+    id: 'subtle',
+    label: '回転:弱',
+    title: 'さり気なく回転（水平±18°・チルト45°）',
+    maxBearingDeg: 18,
+    followPitch: 45,
+    pitchBreathDeg: 3.5,
+  },
+  dynamic: {
+    id: 'dynamic',
+    label: '回転:強',
+    title: 'ダイナミック回転（水平±38°・チルト56°）',
+    maxBearingDeg: 38,
+    followPitch: 56,
+    pitchBreathDeg: 5,
+  },
+};
+
 export interface CameraPose {
   lng: number;
   lat: number;
@@ -28,6 +66,7 @@ export interface CinemaCameraSample {
 
 export interface CinemaCameraPlan {
   overview: CameraPose;
+  rotationMode: CameraRotationMode;
   /** Inverted CDF lookup table mapping travel fraction u in [0, 1] -> routeProgress in [0, 1] */
   warpToRouteProgress: number[];
   /** Exact timelineT in [TRAVEL_START_T, TRAVEL_END_T] when each stop is reached */
@@ -314,16 +353,18 @@ function gaussianSmoothSeries(values: number[], sigma: number): number[] {
 /**
  * Computes the maximum MapLibre zoom level (world = 512 * 2^z CSS px) at which a point
  * displaced by `(dx, dy)` in Web Mercator stays comfortably inside the viewport safe zone,
- * accounting for oblique bird's-eye perspective foreshortening and HUD/dock margins.
+ * accounting for oblique bird's-eye perspective foreshortening, bearing rotation, and HUD/dock margins.
  */
 function maxSafeZoomForDelta(
   dx: number,
   dy: number,
   viewportWidth: number,
-  viewportHeight: number
+  viewportHeight: number,
+  pitchDeg = 38
 ): number {
   const safeHalfW = Math.max(80, viewportWidth * 0.34);
-  const safeHalfH = Math.max(90, viewportHeight * 0.25) * 0.72;
+  const pitchForeshorten = Math.max(0.56, Math.min(0.84, Math.cos((pitchDeg * Math.PI) / 180) * 0.94));
+  const safeHalfH = Math.max(86, viewportHeight * 0.25) * pitchForeshorten;
 
   const zoomX = dx > 1e-7 ? Math.log2(safeHalfW / (512 * dx)) : 14;
   const zoomY = dy > 1e-7 ? Math.log2(safeHalfH / (512 * dy)) : 14;
@@ -332,15 +373,17 @@ function maxSafeZoomForDelta(
 
 /**
  * Pre-computes a zero-phase Gaussian-smoothed cinema camera trajectory with:
- * 1. Opening full overview (all visited municipalities visible)
- * 2. Smooth zoomed aerial follow with safe-frame containment (never clips destinations)
+ * 1. Opening full overview facing due north (all visited municipalities visible)
+ * 2. Smooth zoomed aerial follow with configurable dual-axis camera rotation (bearing + pitch)
+ *    and safe-frame containment (never clips destinations)
  * 3. Continuous stay-duration speed modulation (naturally slower on overnight & half-day stays, no hard pause)
- * 4. Closing pullback to full overview.
+ * 4. Closing pullback returning smoothly to due north full overview.
  */
 export function buildCinemaCameraPlan(
   track: AnimatedOutingTrack,
   overview: CameraPose,
-  viewport: { width: number; height: number } = { width: 420, height: 740 }
+  viewport: { width: number; height: number } = { width: 420, height: 740 },
+  rotationMode: CameraRotationMode = 'subtle'
 ): CinemaCameraPlan {
   const N = 220;
   const rawMx = new Array<number>(N);
@@ -349,6 +392,7 @@ export function buildCinemaCameraPlan(
 
   const vw = Math.max(240, viewport.width);
   const vh = Math.max(320, viewport.height);
+  const rotPreset = CAMERA_ROTATION_PRESETS[rotationMode];
 
   const zoomHeadroom = Math.max(0.45, Math.min(2.3, (10.4 - overview.zoom) * 0.52));
   const maxFollowZoom = Math.min(10.8, overview.zoom + zoomHeadroom);
@@ -380,21 +424,58 @@ export function buildCinemaCameraPlan(
     camMy[i] = smoothMy[i] * (1 - overviewPull) + overviewMy * overviewPull;
   }
 
+  // Dual-axis camera choreography along the route:
+  // - Horizontal bearing gently leans with travel direction + slow cinematic S-curve orbit
+  // - Vertical pitch tilts deeper during follow for 3D depth, returning cleanly to overview on start/end
+  const rawBearing = new Array<number>(N);
+  const rawPitch = new Array<number>(N);
+  const targetFollowPitch = Math.max(overview.pitch, rotPreset.followPitch);
+  const orbitCycles = track.isPeriodTrack ? 2.0 : 1.35;
+
+  for (let i = 0; i < N; i++) {
+    const p = i / (N - 1);
+    if (rotPreset.maxBearingDeg > 0) {
+      const iPrev = Math.max(0, i - 6);
+      const iNext = Math.min(N - 1, i + 6);
+      const vx = smoothMx[iNext] - smoothMx[iPrev];
+      const vy = smoothMy[iNext] - smoothMy[iPrev];
+      const vLen = Math.hypot(vx, vy);
+      const eastBias = vLen > 1e-6 ? vx / vLen : 0;
+      const orbitSwing = Math.sin(p * Math.PI * orbitCycles);
+      const combined = eastBias * 0.55 + orbitSwing * 0.72;
+      rawBearing[i] = overview.bearing + rotPreset.maxBearingDeg * Math.tanh(combined * 1.15);
+    } else {
+      rawBearing[i] = overview.bearing;
+    }
+
+    const pitchWave = Math.sin(p * Math.PI) * rotPreset.pitchBreathDeg;
+    rawPitch[i] = Math.min(59, targetFollowPitch + pitchWave);
+  }
+
+  const smoothBearing =
+    rotPreset.maxBearingDeg > 0 ? gaussianSmoothSeries(rawBearing, 12) : rawBearing;
+  const smoothPitch = gaussianSmoothSeries(rawPitch, 10);
+
   const lookAheadSteps = track.isPeriodTrack ? 5 : 6;
   const lookBackSteps = 2;
   const strictSafeZoom = new Array<number>(N);
   for (let i = 0; i < N; i++) {
+    const bRad = (smoothBearing[i] * Math.PI) / 180;
+    const cosB = Math.cos(bRad);
+    const sinB = Math.sin(bRad);
     let maxDx = 0;
     let maxDy = 0;
     const jStart = Math.max(0, i - lookBackSteps);
     const jEnd = Math.min(N - 1, i + lookAheadSteps);
     for (let j = jStart; j <= jEnd; j++) {
-      const dx = Math.abs(rawMx[j] - camMx[i]);
-      const dy = Math.abs(rawMy[j] - camMy[i]);
+      const rx = rawMx[j] - camMx[i];
+      const ry = rawMy[j] - camMy[i];
+      const dx = Math.abs(rx * cosB + ry * sinB);
+      const dy = Math.abs(-rx * sinB + ry * cosB);
       if (dx > maxDx) maxDx = dx;
       if (dy > maxDy) maxDy = dy;
     }
-    const safeZ = maxSafeZoomForDelta(maxDx, maxDy, vw, vh);
+    const safeZ = maxSafeZoomForDelta(maxDx, maxDy, vw, vh, smoothPitch[i]);
     strictSafeZoom[i] = Math.max(overview.zoom, Math.min(rawZoom[i], safeZ));
   }
 
@@ -415,6 +496,8 @@ export function buildCinemaCameraPlan(
     mx: number;
     my: number;
     zoom: number;
+    pitch: number;
+    bearing: number;
     rawMx: number;
     rawMy: number;
   }>(N);
@@ -423,6 +506,8 @@ export function buildCinemaCameraPlan(
       mx: camMx[i],
       my: camMy[i],
       zoom: Math.max(overview.zoom, Math.min(smoothZoom[i], strictSafeZoom[i])),
+      pitch: smoothPitch[i],
+      bearing: smoothBearing[i],
       rawMx: rawMx[i],
       rawMy: rawMy[i],
     };
@@ -430,9 +515,6 @@ export function buildCinemaCameraPlan(
 
   const { warpToRouteProgress, stopReachTimelineT, overnightGlowNodes, recommendedExtraMs } =
     buildDurationTimeWarp(track);
-
-  const followPitch = Math.min(46, overview.pitch + 6);
-  const followBearing = overview.bearing - 2;
 
   const evalRouteAtT = (t: number): number => {
     if (t <= TRAVEL_START_T) return 0;
@@ -445,8 +527,8 @@ export function buildCinemaCameraPlan(
     return warpToRouteProgress[i0] + (warpToRouteProgress[i1] - warpToRouteProgress[i0]) * f;
   };
 
-  // Pre-compute M = 240 uniform timelineT samples (0..1) combining opening overview,
-  // smooth follow, closing overview, and safe-frame zoom smoothing in timeline space
+  // Pre-compute M = 240 uniform timelineT samples (0..1) combining north-up opening overview,
+  // smooth rotating follow, north-up closing overview, and safe-frame zoom smoothing in timeline space
   const M = 240;
   const tMx = new Array<number>(M);
   const tMy = new Array<number>(M);
@@ -454,6 +536,13 @@ export function buildCinemaCameraPlan(
   const tBearing = new Array<number>(M);
   const tDesiredZoom = new Array<number>(M);
   const tStrictSafeZoom = new Array<number>(M);
+
+  // First pass: collect raw timeline-space camera center, desired zoom, pitch, and bearing
+  const tRawPitch = new Array<number>(M);
+  const tRawBearing = new Array<number>(M);
+  const tOrbMx = new Array<number>(M);
+  const tOrbMy = new Array<number>(M);
+  const tFollowW = new Array<number>(M);
 
   for (let k = 0; k < M; k++) {
     const t = k / (M - 1);
@@ -471,14 +560,16 @@ export function buildCinemaCameraPlan(
     } else {
       followWeight = 0;
     }
+    tFollowW[k] = followWeight;
 
     if (followWeight <= 0.0001) {
       tMx[k] = overviewMx;
       tMy[k] = overviewMy;
-      tPitch[k] = overview.pitch;
-      tBearing[k] = overview.bearing;
+      tRawPitch[k] = overview.pitch;
+      tRawBearing[k] = overview.bearing;
       tDesiredZoom[k] = overview.zoom;
-      tStrictSafeZoom[k] = overview.zoom;
+      tOrbMx[k] = overviewMx;
+      tOrbMy[k] = overviewMy;
       continue;
     }
 
@@ -492,23 +583,47 @@ export function buildCinemaCameraPlan(
     const fMx = s0.mx + (s1.mx - s0.mx) * f;
     const fMy = s0.my + (s1.my - s0.my) * f;
     const fZoom = s0.zoom + (s1.zoom - s0.zoom) * f;
+    const fPitch = s0.pitch + (s1.pitch - s0.pitch) * f;
+    const fBearing = s0.bearing + (s1.bearing - s0.bearing) * f;
     const orbMx = s0.rawMx + (s1.rawMx - s0.rawMx) * f;
     const orbMy = s0.rawMy + (s1.rawMy - s0.rawMy) * f;
 
-    const mx = overviewMx + (fMx - overviewMx) * followWeight;
-    const my = overviewMy + (fMy - overviewMy) * followWeight;
-    const desiredZ = overview.zoom + (fZoom - overview.zoom) * followWeight;
+    tMx[k] = overviewMx + (fMx - overviewMx) * followWeight;
+    tMy[k] = overviewMy + (fMy - overviewMy) * followWeight;
+    tDesiredZoom[k] = overview.zoom + (fZoom - overview.zoom) * followWeight;
+    tRawPitch[k] = overview.pitch + (fPitch - overview.pitch) * followWeight;
+    tRawBearing[k] = overview.bearing + (fBearing - overview.bearing) * followWeight;
+    tOrbMx[k] = orbMx;
+    tOrbMy[k] = orbMy;
+  }
 
-    const orbDx = Math.abs(orbMx - mx);
-    const orbDy = Math.abs(orbMy - my);
-    const safeZ = maxSafeZoomForDelta(orbDx, orbDy, vw, vh);
+  // Smooth pitch & bearing in timelineT space so angular velocity stays gimbal-smooth even across fast transit hops,
+  // while gently tapering back to exact overview angles at t <= 0.04 and t >= 0.96
+  const smoothTimelinePitch = gaussianSmoothSeries(tRawPitch, 8);
+  const smoothTimelineBearing = gaussianSmoothSeries(tRawBearing, 10);
 
-    tMx[k] = mx;
-    tMy[k] = my;
-    tPitch[k] = overview.pitch + (followPitch - overview.pitch) * followWeight;
-    tBearing[k] = overview.bearing + (followBearing - overview.bearing) * followWeight;
-    tDesiredZoom[k] = desiredZ;
-    tStrictSafeZoom[k] = Math.max(overview.zoom, Math.min(desiredZ, safeZ));
+  for (let k = 0; k < M; k++) {
+    const fw = tFollowW[k];
+    if (fw <= 0.0001) {
+      tPitch[k] = overview.pitch;
+      tBearing[k] = overview.bearing;
+      tStrictSafeZoom[k] = overview.zoom;
+      continue;
+    }
+
+    const edgeMask = Math.min(1, fw * 1.35);
+    const pitch = overview.pitch + (smoothTimelinePitch[k] - overview.pitch) * edgeMask;
+    const bearing = overview.bearing + (smoothTimelineBearing[k] - overview.bearing) * edgeMask;
+    tPitch[k] = pitch;
+    tBearing[k] = bearing;
+
+    const bRad = (bearing * Math.PI) / 180;
+    const rx = tOrbMx[k] - tMx[k];
+    const ry = tOrbMy[k] - tMy[k];
+    const orbDx = Math.abs(rx * Math.cos(bRad) + ry * Math.sin(bRad));
+    const orbDy = Math.abs(-rx * Math.sin(bRad) + ry * Math.cos(bRad));
+    const safeZ = maxSafeZoomForDelta(orbDx, orbDy, vw, vh, pitch);
+    tStrictSafeZoom[k] = Math.max(overview.zoom, Math.min(tDesiredZoom[k], safeZ));
   }
 
   // Rolling minimum + Gaussian smooth in timelineT space so zoom stays silky smooth with zero pops
@@ -540,13 +655,14 @@ export function buildCinemaCameraPlan(
       zoom: isEndpoint
         ? overview.zoom
         : Math.max(overview.zoom, Math.min(tSmoothZoom[k], tStrictSafeZoom[k], tDesiredZoom[k])),
-      pitch: tPitch[k],
-      bearing: tBearing[k],
+      pitch: isEndpoint ? overview.pitch : tPitch[k],
+      bearing: isEndpoint ? overview.bearing : tBearing[k],
     };
   }
 
   return {
     overview,
+    rotationMode,
     warpToRouteProgress,
     stopReachTimelineT,
     overnightGlowNodes,

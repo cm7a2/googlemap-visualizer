@@ -19,6 +19,7 @@ import {
   type CinemaMapTheme,
   type CinemaOutingNav,
   type CinemaPlaybackSpeed,
+  type CinemaRotationMode,
 } from './components/TrajectoryCinemaModal';
 import type {
   DetectedTrip,
@@ -322,6 +323,7 @@ export default function App() {
 
   const [cinemaTheme, setCinemaTheme] = useState<CinemaMapTheme>('dark');
   const [cinemaSpeed, setCinemaSpeed] = useState<CinemaPlaybackSpeed>(1);
+  const [cinemaRotation, setCinemaRotation] = useState<CinemaRotationMode>('subtle');
 
   const maskHomeRadiusKm = hideHomeVicinity ? 5 : 0;
 
@@ -593,6 +595,8 @@ export default function App() {
               onThemeChange={setCinemaTheme}
               initialSpeed={cinemaSpeed}
               onSpeedChange={setCinemaSpeed}
+              initialRotationMode={cinemaRotation}
+              onRotationModeChange={setCinemaRotation}
               embedded
               periodSwitchLabel="期間全体へ"
               onSwitchToPeriod={() => setCinemaSelection({ kind: 'period' })}
