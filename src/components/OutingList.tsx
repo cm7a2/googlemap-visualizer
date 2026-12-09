@@ -1,4 +1,5 @@
 import {
+  Building2,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -10,9 +11,10 @@ import {
   Play,
 } from 'lucide-react';
 import { useState } from 'react';
-import type { DetectedTrip } from '../types/timeline';
+import type { DetectedTrip, OutingAreaFilter } from '../types/timeline';
 import type {
   OutingAreaSummary,
+  OutingPlaceSummary,
   OutingPrefectureSummary,
 } from '../utils/analytics';
 import {
@@ -29,16 +31,15 @@ interface OutingListProps {
   prefectures: OutingPrefectureSummary[];
   overseasCountries: OutingPrefectureSummary[];
   municipalities: OutingAreaSummary[];
+  places: OutingPlaceSummary[];
   thresholdKm: number;
   selectedTripId: string | null;
-  areaFilter: { kind: 'pref'; value: string } | { kind: 'muni'; value: string } | null;
+  areaFilter: OutingAreaFilter | null;
   overnightOnly: boolean;
   overnightTripCount: number;
   onToggleOvernightOnly: () => void;
   onSelectTrip: (trip: DetectedTrip) => void;
-  onChangeAreaFilter: (
-    next: { kind: 'pref'; value: string } | { kind: 'muni'; value: string } | null
-  ) => void;
+  onChangeAreaFilter: (next: OutingAreaFilter | null) => void;
   onExcludeArea: (code: string, label: string) => void;
 }
 
@@ -48,6 +49,7 @@ export function OutingList({
   prefectures,
   overseasCountries,
   municipalities,
+  places,
   thresholdKm,
   selectedTripId,
   areaFilter,
@@ -58,12 +60,20 @@ export function OutingList({
   onChangeAreaFilter,
   onExcludeArea,
 }: OutingListProps) {
-  const [areaMode, setAreaMode] = useState<'pref' | 'muni'>('pref');
+  const [areaMode, setAreaMode] = useState<'pref' | 'muni' | 'place'>(() =>
+    areaFilter?.kind === 'place'
+      ? 'place'
+      : areaFilter?.kind === 'muni'
+        ? 'muni'
+        : 'pref'
+  );
   const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const effectiveAreaMode = areaMode === 'place' && places.length === 0 ? 'pref' : areaMode;
 
   return (
     <section className="outing-list-panel outing-list-page" aria-label="おでかけ先一覧">
-      {/* Area Grouping Filter (都道府県 / 市区町村) + 宿泊のみ */}
+      {/* Area Grouping Filter (都道府県 / 市区町村 / 場所名) + 宿泊のみ */}
       <div className="outing-area-filter">
         <div className="outing-panel-head">
           <strong style={{ fontSize: '0.96rem' }}>
@@ -74,8 +84,8 @@ export function OutingList({
               id="area-filter-mode-pref"
               type="button"
               role="tab"
-              aria-selected={areaMode === 'pref'}
-              className={`segmented-btn ${areaMode === 'pref' ? 'active' : ''}`}
+              aria-selected={effectiveAreaMode === 'pref'}
+              className={`segmented-btn ${effectiveAreaMode === 'pref' ? 'active' : ''}`}
               style={{ padding: '3px 9px', minHeight: 26, fontSize: '0.74rem' }}
               onClick={() => setAreaMode('pref')}
             >
@@ -85,13 +95,26 @@ export function OutingList({
               id="area-filter-mode-muni"
               type="button"
               role="tab"
-              aria-selected={areaMode === 'muni'}
-              className={`segmented-btn ${areaMode === 'muni' ? 'active' : ''}`}
+              aria-selected={effectiveAreaMode === 'muni'}
+              className={`segmented-btn ${effectiveAreaMode === 'muni' ? 'active' : ''}`}
               style={{ padding: '3px 9px', minHeight: 26, fontSize: '0.74rem' }}
               onClick={() => setAreaMode('muni')}
             >
               市区町村 ({municipalities.length})
             </button>
+            {places.length > 0 && (
+              <button
+                id="area-filter-mode-place"
+                type="button"
+                role="tab"
+                aria-selected={effectiveAreaMode === 'place'}
+                className={`segmented-btn ${effectiveAreaMode === 'place' ? 'active' : ''}`}
+                style={{ padding: '3px 9px', minHeight: 26, fontSize: '0.74rem' }}
+                onClick={() => setAreaMode('place')}
+              >
+                場所名 ({places.length})
+              </button>
+            )}
           </div>
         </div>
 
@@ -104,7 +127,7 @@ export function OutingList({
             すべて ({trips.length})
           </button>
 
-          {areaMode === 'pref' ? (
+          {effectiveAreaMode === 'pref' ? (
             <>
               {prefectures.map((p) => {
                 const isActive = areaFilter?.kind === 'pref' && areaFilter.value === p.prefecture;
@@ -145,7 +168,7 @@ export function OutingList({
                 );
               })}
             </>
-          ) : (
+          ) : effectiveAreaMode === 'muni' ? (
             municipalities.map((m) => {
               const isActive = areaFilter?.kind === 'muni' && areaFilter.value === m.code;
               return (
@@ -159,6 +182,31 @@ export function OutingList({
                 >
                   {m.fullLabel}
                   <span className="chip-count tabular">{m.outingCount}</span>
+                </button>
+              );
+            })
+          ) : (
+            places.map((p) => {
+              const isActive = areaFilter?.kind === 'place' && areaFilter.value === p.key;
+              return (
+                <button
+                  key={p.key}
+                  type="button"
+                  className={`pref-chip visited ${isActive ? 'active' : ''}`}
+                  title={`${p.placeName}（${p.areaLabel}）`}
+                  onClick={() =>
+                    onChangeAreaFilter(
+                      isActive ? null : { kind: 'place', value: p.key, label: p.placeName }
+                    )
+                  }
+                >
+                  <Building2
+                    size={11}
+                    style={{ marginRight: 3, verticalAlign: '-1px' }}
+                    aria-hidden="true"
+                  />
+                  {p.placeName}
+                  <span className="chip-count tabular">{p.outingCount}</span>
                 </button>
               );
             })
@@ -201,6 +249,13 @@ export function OutingList({
               const isExpanded = expandedId === trip.id;
               const isOvernight =
                 trip.nights > 0 || trip.municipalities.some((m) => m.isOvernight);
+              const namedSpots = Array.from(
+                new Set(
+                  trip.visits
+                    .filter((v) => v.semanticType !== 'home' && v.placeName?.trim())
+                    .map((v) => v.placeName!.trim())
+                )
+              );
               return (
                 <article
                   key={trip.id}
@@ -270,6 +325,22 @@ export function OutingList({
                         </span>
                       )}
                     </div>
+
+                    {namedSpots.length > 0 && (
+                      <div className="outing-place-pills">
+                        {namedSpots.slice(0, 3).map((spot) => (
+                          <span key={spot} className="outing-place-pill">
+                            <Building2 size={10} aria-hidden="true" />
+                            {spot}
+                          </span>
+                        ))}
+                        {namedSpots.length > 3 && (
+                          <span className="outing-place-pill muted">
+                            +{namedSpots.length - 3}スポット
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Secondary expandable itinerary drawer */}

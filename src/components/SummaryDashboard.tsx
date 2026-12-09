@@ -1,5 +1,6 @@
 import {
   Award,
+  Building2,
   Calendar,
   Compass,
   Flag,
@@ -15,6 +16,7 @@ import { useMemo, useState } from 'react';
 import {
   TRANSPORT_META,
   type DetectedTrip,
+  type OutingAreaFilter,
   type PeriodFilter,
   type TimeSeriesBucket,
   type TransportModeStat,
@@ -22,6 +24,7 @@ import {
 import type {
   FirstTimeVisitsSummary,
   OutingAreaSummary,
+  OutingPlaceSummary,
   OutingPrefectureSummary,
   SummaryInsights,
 } from '../utils/analytics';
@@ -39,12 +42,13 @@ interface SummaryDashboardProps {
   prefectures: OutingPrefectureSummary[];
   overseasCountries: OutingPrefectureSummary[];
   municipalities: OutingAreaSummary[];
+  places: OutingPlaceSummary[];
   firstTimeVisits: FirstTimeVisitsSummary;
   insights: SummaryInsights;
   transportStats: TransportModeStat[];
   timeSeries: TimeSeriesBucket[];
   onDrillDownPeriod: (year: number, month?: number) => void;
-  onJumpToArea: (filter: { kind: 'pref'; value: string } | { kind: 'muni'; value: string }) => void;
+  onJumpToArea: (filter: OutingAreaFilter) => void;
   onSelectTrip: (trip: DetectedTrip) => void;
 }
 
@@ -85,6 +89,7 @@ export function SummaryDashboard({
   prefectures,
   overseasCountries,
   municipalities,
+  places,
   firstTimeVisits,
   insights,
   transportStats,
@@ -93,7 +98,7 @@ export function SummaryDashboard({
   onJumpToArea,
   onSelectTrip,
 }: SummaryDashboardProps) {
-  const [rankingMode, setRankingMode] = useState<'muni' | 'pref'>('muni');
+  const [rankingMode, setRankingMode] = useState<'muni' | 'pref' | 'place'>('muni');
   const [coverageMode, setCoverageMode] = useState<'pref' | 'muni'>('pref');
   const [prefCoverageSort, setPrefCoverageSort] = useState<'rate' | 'jis'>('rate');
   const [prefCoverageAll, setPrefCoverageAll] = useState(false);
@@ -122,9 +127,20 @@ export function SummaryDashboard({
   const topPrefectures = [...prefectures, ...overseasCountries]
     .sort((a, b) => b.outingCount - a.outingCount || b.durationMin - a.durationMin)
     .slice(0, 10);
+  const topPlaces = places.slice(0, 10);
+  const effectiveRankingMode = rankingMode === 'place' && places.length === 0 ? 'muni' : rankingMode;
+  const firstTimePlaceCount = places.filter((p) => p.isFirstVisit).length;
+  const longestStayPlace = useMemo(
+    () =>
+      places.length > 0
+        ? places.reduce((best, curr) => (curr.durationMin > best.durationMin ? curr : best), places[0])
+        : null,
+    [places]
+  );
 
   const maxMuniCount = Math.max(1, topMunicipalities[0]?.outingCount ?? 1);
   const maxPrefCount = Math.max(1, topPrefectures[0]?.outingCount ?? 1);
+  const maxPlaceCount = Math.max(1, topPlaces[0]?.outingCount ?? 1);
   const maxWeekdayCount = Math.max(1, ...insights.weekdays.map((w) => w.count));
   const maxSeasonCount = Math.max(1, ...insights.seasons.map((s) => s.count));
 
@@ -296,8 +312,8 @@ export function SummaryDashboard({
                 id="ranking-mode-muni"
                 type="button"
                 role="tab"
-                aria-selected={rankingMode === 'muni'}
-                className={`segmented-btn ${rankingMode === 'muni' ? 'active' : ''}`}
+                aria-selected={effectiveRankingMode === 'muni'}
+                className={`segmented-btn ${effectiveRankingMode === 'muni' ? 'active' : ''}`}
                 style={{ padding: '4px 10px', minHeight: 28, fontSize: '0.75rem' }}
                 onClick={() => setRankingMode('muni')}
               >
@@ -307,17 +323,30 @@ export function SummaryDashboard({
                 id="ranking-mode-pref"
                 type="button"
                 role="tab"
-                aria-selected={rankingMode === 'pref'}
-                className={`segmented-btn ${rankingMode === 'pref' ? 'active' : ''}`}
+                aria-selected={effectiveRankingMode === 'pref'}
+                className={`segmented-btn ${effectiveRankingMode === 'pref' ? 'active' : ''}`}
                 style={{ padding: '4px 10px', minHeight: 28, fontSize: '0.75rem' }}
                 onClick={() => setRankingMode('pref')}
               >
                 都道府県
               </button>
+              {places.length > 0 && (
+                <button
+                  id="ranking-mode-place"
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveRankingMode === 'place'}
+                  className={`segmented-btn ${effectiveRankingMode === 'place' ? 'active' : ''}`}
+                  style={{ padding: '4px 10px', minHeight: 28, fontSize: '0.75rem' }}
+                  onClick={() => setRankingMode('place')}
+                >
+                  場所名
+                </button>
+              )}
             </div>
           </div>
 
-          {rankingMode === 'muni' ? (
+          {effectiveRankingMode === 'muni' ? (
             topMunicipalities.length === 0 ? (
               <div className="summary-empty-note">ランキング対象のおでかけデータがありません。</div>
             ) : (
@@ -352,31 +381,69 @@ export function SummaryDashboard({
                 })}
               </ol>
             )
-          ) : topPrefectures.length === 0 ? (
-            <div className="summary-empty-note">ランキング対象のおでかけデータがありません。</div>
+          ) : effectiveRankingMode === 'pref' ? (
+            topPrefectures.length === 0 ? (
+              <div className="summary-empty-note">ランキング対象のおでかけデータがありません。</div>
+            ) : (
+              <ol className="ranking-list">
+                {topPrefectures.map((p, idx) => {
+                  const label = p.isDomestic ? p.prefecture : p.country;
+                  const pct = Math.max(8, Math.round((p.outingCount / maxPrefCount) * 100));
+                  const rankClass =
+                    idx === 0 ? 'rank-1' : idx === 1 ? 'rank-2' : idx === 2 ? 'rank-3' : '';
+                  return (
+                    <li key={label} className="ranking-row">
+                      <button
+                        type="button"
+                        className="ranking-row-btn"
+                        onClick={() => onJumpToArea({ kind: 'pref', value: label })}
+                      >
+                        <span className={`ranking-badge tabular ${rankClass}`}>{idx + 1}</span>
+                        <div className="ranking-main">
+                          <div className="ranking-label-row">
+                            <span className="ranking-name">{label}</span>
+                            <span className="ranking-metric tabular">
+                              <strong>{p.outingCount}回</strong>
+                              <span className="ranking-sub">
+                                {p.municipalityCount}エリア · {formatDurationMin(p.durationMin)}
+                              </span>
+                            </span>
+                          </div>
+                          <div className="ranking-bar-track">
+                            <div className="ranking-bar-fill" style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            )
           ) : (
             <ol className="ranking-list">
-              {topPrefectures.map((p, idx) => {
-                const label = p.isDomestic ? p.prefecture : p.country;
-                const pct = Math.max(8, Math.round((p.outingCount / maxPrefCount) * 100));
+              {topPlaces.map((p, idx) => {
+                const pct = Math.max(8, Math.round((p.outingCount / maxPlaceCount) * 100));
                 const rankClass =
                   idx === 0 ? 'rank-1' : idx === 1 ? 'rank-2' : idx === 2 ? 'rank-3' : '';
                 return (
-                  <li key={label} className="ranking-row">
+                  <li key={p.key} className="ranking-row">
                     <button
                       type="button"
                       className="ranking-row-btn"
-                      onClick={() => onJumpToArea({ kind: 'pref', value: label })}
+                      onClick={() =>
+                        onJumpToArea({ kind: 'place', value: p.key, label: p.placeName })
+                      }
                     >
                       <span className={`ranking-badge tabular ${rankClass}`}>{idx + 1}</span>
                       <div className="ranking-main">
                         <div className="ranking-label-row">
-                          <span className="ranking-name">{label}</span>
+                          <span className="ranking-name">
+                            {p.placeName}
+                            <span className="ranking-area-sub">{p.areaLabel}</span>
+                          </span>
                           <span className="ranking-metric tabular">
                             <strong>{p.outingCount}回</strong>
-                            <span className="ranking-sub">
-                              {p.municipalityCount}エリア · {formatDurationMin(p.durationMin)}
-                            </span>
+                            <span className="ranking-sub">{formatDurationMin(p.durationMin)}</span>
                           </span>
                         </div>
                         <div className="ranking-bar-track">
@@ -714,6 +781,108 @@ export function SummaryDashboard({
           )}
         </section>
       </div>
+
+      {/* 4b. Named Places (場所名) Analysis & Summary Card (rendered automatically when place names are available) */}
+      {places.length > 0 && (
+        <section
+          id="card-outing-places"
+          className="surface-card"
+          aria-label="訪れた場所・スポット分析"
+        >
+          <div className="card-header">
+            <div>
+              <h2 className="card-title summary-card-heading">
+                <Building2 size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                {periodNoun}に訪れた場所（スポット）
+              </h2>
+              <p className="card-subtitle">
+                {period.mode === 'all'
+                  ? '場所名が取得できたスポット別の訪問回数・滞在時間（タップでお出かけ先一覧へ）'
+                  : '場所名が取得できたスポット別の集計 · ハイライト（初）はこの期間の初訪問'}
+              </p>
+            </div>
+            <span className="summary-count-pill tabular">
+              {period.mode !== 'all' && firstTimePlaceCount > 0
+                ? `${places.length}スポット（初 ${firstTimePlaceCount}）`
+                : `${places.length}スポット`}
+            </span>
+          </div>
+
+          <div className="place-summary-highlights">
+            {topPlaces[0] && (
+              <button
+                type="button"
+                className="highlight-record-tile clickable"
+                onClick={() =>
+                  onJumpToArea({
+                    kind: 'place',
+                    value: topPlaces[0].key,
+                    label: topPlaces[0].placeName,
+                  })
+                }
+              >
+                <span className="highlight-record-kicker">
+                  <Trophy size={13} aria-hidden="true" />
+                  最多訪問スポット
+                </span>
+                <strong className="highlight-record-val">{topPlaces[0].placeName}</strong>
+                <span className="highlight-record-sub tabular">
+                  {topPlaces[0].areaLabel} · {topPlaces[0].outingCount}回 / 滞在{' '}
+                  {formatDurationMin(topPlaces[0].durationMin)}
+                </span>
+              </button>
+            )}
+            {longestStayPlace && (
+              <button
+                type="button"
+                className="highlight-record-tile clickable"
+                onClick={() =>
+                  onJumpToArea({
+                    kind: 'place',
+                    value: longestStayPlace.key,
+                    label: longestStayPlace.placeName,
+                  })
+                }
+              >
+                <span className="highlight-record-kicker">
+                  <Compass size={13} aria-hidden="true" />
+                  最長滞在スポット
+                </span>
+                <strong className="highlight-record-val">{longestStayPlace.placeName}</strong>
+                <span className="highlight-record-sub tabular">
+                  {longestStayPlace.areaLabel} · 計{' '}
+                  {formatDurationMin(longestStayPlace.durationMin)}（{longestStayPlace.outingCount}回）
+                </span>
+              </button>
+            )}
+          </div>
+
+          <div className="place-summary-grid">
+            {places.map((p) => (
+              <button
+                key={p.key}
+                type="button"
+                className={`place-summary-chip ${p.isFirstVisit ? 'is-first' : ''}`}
+                title={`${p.placeName}（${p.areaLabel} · 訪問 ${p.outingCount}回 / 滞在 ${formatDurationMin(p.durationMin)}）のおでかけ一覧を見る`}
+                onClick={() =>
+                  onJumpToArea({ kind: 'place', value: p.key, label: p.placeName })
+                }
+              >
+                <div className="place-summary-chip-top">
+                  {p.isFirstVisit && <span className="first-badge">初</span>}
+                  <span className="place-summary-chip-name">{p.placeName}</span>
+                </div>
+                <div className="place-summary-chip-meta tabular">
+                  <span>{p.areaLabel}</span>
+                  <span>
+                    {p.outingCount}回 · {formatDurationMin(p.durationMin)}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* 5. Regional Coverage + Per-Prefecture Municipality Coverage (Interactive Map Popup) */}
       <div className="summary-two-col">

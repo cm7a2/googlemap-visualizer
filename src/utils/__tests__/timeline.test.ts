@@ -4,6 +4,7 @@ import {
   JAPAN_REGIONS,
   aggregateMunicipalities,
   aggregateOutingAreas,
+  aggregateOutingPlaces,
   computeFirstTimeVisits,
   computePeriodMonthCount,
   computeSummaryInsights,
@@ -13,6 +14,7 @@ import {
   detectWorkBases,
   extractFrequentStayCandidates,
   getPrefectureSortIndex,
+  tripHasOutingPlace,
 } from '../analytics';
 import {
   buildCinemaCameraPlan,
@@ -269,7 +271,7 @@ describe('transport labels', () => {
 
 describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => {
   it('supports 10/30/50/100km thresholds, excludes work commutes, and groups destinations by municipality', () => {
-    expect([...OUTING_THRESHOLDS_KM]).toEqual([10, 30, 50, 100]);
+    expect([...OUTING_THRESHOLDS_KM]).toEqual([5, 10, 30, 50, 100]);
 
     const sample = buildSampleTimelineJson();
     const parsed = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
@@ -1395,6 +1397,107 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(periodStopNames).toContain('鎌倉市');
     expect(periodStopNames).toContain('藤沢市');
     expect(periodStopNames).not.toContain('茅ヶ崎市');
+  });
+
+  it('supports 5km outing threshold and aggregates/filters named places when placeName is present', () => {
+    const entries = [
+      // Home in Shibuya (35.6612, 139.6982)
+      {
+        startTime: '2025-12-01T00:00:00+09:00',
+        endTime: '2025-12-01T09:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.6612,139.6982' },
+        },
+      },
+      // 2025-12-01: ~7.5km from Shibuya -> Futako-Tamagawa (2h stay, named) -> counted at 5km+, excluded at 10km+
+      {
+        startTime: '2025-12-01T10:00:00+09:00',
+        endTime: '2025-12-01T12:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJ_futako',
+            name: '二子玉川ライズ',
+            placeLocation: 'geo:35.6119,139.6272',
+          },
+        },
+      },
+      {
+        startTime: '2025-12-01T13:00:00+09:00',
+        endTime: '2026-01-10T09:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.6612,139.6982' },
+        },
+      },
+      // 2026-01-10: Revisit 二子玉川ライズ (90m) + First-time visit to 駒沢公園 (70m, ~5.5km) + unnamed visit (80m)
+      {
+        startTime: '2026-01-10T10:00:00+09:00',
+        endTime: '2026-01-10T11:30:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJ_futako',
+            name: '二子玉川ライズ',
+            placeLocation: 'geo:35.6119,139.6272',
+          },
+        },
+      },
+      {
+        startTime: '2026-01-10T12:00:00+09:00',
+        endTime: '2026-01-10T13:10:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJ_komazawa',
+            name: '駒沢オリンピック公園',
+            placeLocation: 'geo:35.6263,139.6615',
+          },
+        },
+      },
+      {
+        startTime: '2026-01-10T14:00:00+09:00',
+        endTime: '2026-01-10T15:20:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJ_unnamed_spot',
+            placeLocation: 'geo:35.6200,139.6400',
+          },
+        },
+      },
+    ];
+
+    const parsed = parseTimelineFiles([{ name: 'places_5km.json', data: entries }]);
+    const home = detectHomeBase(parsed);
+
+    const trips10 = detectAllTrips(parsed, home, 10, {});
+    expect(trips10).toHaveLength(0);
+
+    const trips5 = detectAllTrips(parsed, home, 5, {});
+    expect(trips5).toHaveLength(2);
+
+    // Full-period place aggregation: 二子玉川ライズ (2 outings, 210m) & 駒沢オリンピック公園 (1 outing, 70m); unnamed excluded
+    const allPlaces = aggregateOutingPlaces(trips5, trips5, 'all');
+    expect(allPlaces.map((p) => p.placeName)).toEqual(['二子玉川ライズ', '駒沢オリンピック公園']);
+    expect(allPlaces[0].outingCount).toBe(2);
+    expect(allPlaces[0].durationMin).toBe(210);
+    expect(allPlaces[1].outingCount).toBe(1);
+    expect(allPlaces[1].durationMin).toBe(70);
+
+    // Year-scoped (2026) first-visit highlighting: 二子玉川ライズ is repeat (false), 駒沢オリンピック公園 is first-time (true)
+    const trips2026 = trips5.filter((t) => t.startDate.startsWith('2026'));
+    const places2026 = aggregateOutingPlaces(trips2026, trips5, 'year');
+    const byName2026 = new Map(places2026.map((p) => [p.placeName, p]));
+    expect(byName2026.get('二子玉川ライズ')?.isFirstVisit).toBe(false);
+    expect(byName2026.get('駒沢オリンピック公園')?.isFirstVisit).toBe(true);
+
+    // tripHasOutingPlace filters accurately
+    const futakoKey = allPlaces[0].key;
+    const komazawaKey = allPlaces[1].key;
+    expect(trips5.filter((t) => tripHasOutingPlace(t, futakoKey))).toHaveLength(2);
+    expect(trips5.filter((t) => tripHasOutingPlace(t, komazawaKey))).toHaveLength(1);
   });
 });
 

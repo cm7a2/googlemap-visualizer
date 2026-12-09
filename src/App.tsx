@@ -24,12 +24,14 @@ import {
 } from './components/TrajectoryCinemaModal';
 import type {
   DetectedTrip,
+  OutingAreaFilter,
   OutingThresholdKm,
   ParsedTimelineData,
   PeriodFilter,
 } from './types/timeline';
 import {
   aggregateOutingAreas,
+  aggregateOutingPlaces,
   computeFirstTimeVisits,
   computePeriodMonthCount,
   computeSummaryInsights,
@@ -38,6 +40,7 @@ import {
   detectHomeBase,
   detectWorkBases,
   extractFrequentStayCandidates,
+  tripHasOutingPlace,
 } from './utils/analytics';
 import {
   buildOutingRouteTrack,
@@ -123,10 +126,7 @@ function isOvernightTrip(trip: DetectedTrip): boolean {
 
 type AppTab = 'summary' | 'outings' | 'animation' | 'image' | 'settings';
 
-type AreaFilter =
-  | { kind: 'pref'; value: string }
-  | { kind: 'muni'; value: string }
-  | null;
+type AreaFilter = OutingAreaFilter | null;
 
 type CinemaSelection =
   | { kind: 'trip'; tripId: string }
@@ -418,6 +418,10 @@ export default function App() {
   );
 
   const outingAreas = useMemo(() => aggregateOutingAreas(scopedTrips), [scopedTrips]);
+  const outingPlaces = useMemo(
+    () => aggregateOutingPlaces(scopedTrips, allTrips, period.mode),
+    [scopedTrips, allTrips, period.mode]
+  );
 
   const filteredTrips = useMemo(() => {
     if (!areaFilter) return scopedTrips;
@@ -425,6 +429,9 @@ export default function App() {
       return scopedTrips.filter(
         (t) => t.prefectures.includes(areaFilter.value) || t.countries.includes(areaFilter.value)
       );
+    }
+    if (areaFilter.kind === 'place') {
+      return scopedTrips.filter((t) => tripHasOutingPlace(t, areaFilter.value));
     }
     return scopedTrips.filter((t) => t.municipalities.some((m) => m.code === areaFilter.value));
   }, [scopedTrips, areaFilter]);
@@ -621,14 +628,11 @@ export default function App() {
     setActiveTab('animation');
   }, []);
 
-  const handleJumpToArea = useCallback(
-    (next: { kind: 'pref'; value: string } | { kind: 'muni'; value: string }) => {
-      setAreaFilter(next);
-      setCinemaSelection({ kind: 'period' });
-      setActiveTab('outings');
-    },
-    []
-  );
+  const handleJumpToArea = useCallback((next: OutingAreaFilter) => {
+    setAreaFilter(next);
+    setCinemaSelection({ kind: 'period' });
+    setActiveTab('outings');
+  }, []);
 
   const handleResetData = useCallback(() => {
     setTimelineData(null);
@@ -775,6 +779,7 @@ export default function App() {
               prefectures={outingAreas.prefectures}
               overseasCountries={outingAreas.overseasCountries}
               municipalities={outingAreas.municipalities}
+              places={outingPlaces}
               firstTimeVisits={firstTimeVisits}
               insights={summaryInsights}
               transportStats={analytics.transportStats}
@@ -801,6 +806,7 @@ export default function App() {
                 prefectures={outingAreas.prefectures}
                 overseasCountries={outingAreas.overseasCountries}
                 municipalities={outingAreas.municipalities}
+                places={outingPlaces}
                 thresholdKm={thresholdKm}
                 selectedTripId={cinemaSelection.kind === 'trip' ? cinemaSelection.tripId : null}
                 areaFilter={areaFilter}

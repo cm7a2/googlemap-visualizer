@@ -189,8 +189,13 @@ export interface TripDaySchedule {
   items: TripDayItem[];
 }
 
-export const OUTING_THRESHOLDS_KM = [10, 30, 50, 100] as const;
+export const OUTING_THRESHOLDS_KM = [5, 10, 30, 50, 100] as const;
 export type OutingThresholdKm = (typeof OUTING_THRESHOLDS_KM)[number];
+
+export type OutingAreaFilter =
+  | { kind: 'pref'; value: string }
+  | { kind: 'muni'; value: string }
+  | { kind: 'place'; value: string; label?: string };
 
 export interface MunicipalityStayWindow {
   startMs: number;

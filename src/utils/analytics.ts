@@ -1253,6 +1253,198 @@ export function aggregateOutingAreas(trips: DetectedTrip[]): {
   };
 }
 
+export interface OutingPlaceSummary {
+  key: string;
+  placeId?: string;
+  placeName: string;
+  address?: string;
+  code: string;
+  prefecture: string;
+  municipality: string;
+  areaLabel: string;
+  country: string;
+  isDomestic: boolean;
+  outingCount: number;
+  visitCount: number;
+  durationMin: number;
+  firstDate: string;
+  lastDate: string;
+  firstVisitDate: string;
+  isFirstVisit: boolean;
+  center: LatLng;
+}
+
+function resolveNamedPlaceForVisit(
+  visit: VisitRecord,
+  customNames: Record<string, string>
+): string | null {
+  const custom = customNames[getVisitPlaceKey(visit)]?.trim();
+  if (custom) return custom;
+  const raw = visit.placeName?.trim();
+  return raw ? raw : null;
+}
+
+export function getOutingPlaceKey(
+  visit: VisitRecord,
+  placeName: string,
+  areaCode: string
+): string {
+  if (visit.placeId) return `pid:${visit.placeId}`;
+  return `name:${placeName.toLowerCase()}::${areaCode}`;
+}
+
+/**
+ * Aggregates named spots/places across detected outings whenever place names are available
+ * (e.g. legacy Takeout semantic JSON `location.name` or user/API-enriched place names).
+ */
+export function aggregateOutingPlaces(
+  scopedTrips: DetectedTrip[],
+  allTrips: DetectedTrip[] = scopedTrips,
+  periodMode: PeriodFilter['mode'] = 'all',
+  customNames: Record<string, string> = {}
+): OutingPlaceSummary[] {
+  // 1. Determine all-time first visit date per named place for 初訪問 detection
+  const globalFirstDateMap = new Map<string, string>();
+  for (const trip of allTrips) {
+    for (const v of trip.visits) {
+      if (v.semanticType === 'home' || v.durationMin < MIN_STAY_DURATION_MIN) continue;
+      const placeName = resolveNamedPlaceForVisit(v, customNames);
+      if (!placeName) continue;
+      const area = lookupMunicipality(v.lat, v.lng);
+      const key = getOutingPlaceKey(v, placeName, area.code);
+      const prev = globalFirstDateMap.get(key);
+      if (!prev || v.localDate < prev) {
+        globalFirstDateMap.set(key, v.localDate);
+      }
+    }
+  }
+
+  // 2. Aggregate named places within scopedTrips
+  const placeMap = new Map<
+    string,
+    {
+      key: string;
+      placeId?: string;
+      placeName: string;
+      address?: string;
+      code: string;
+      prefecture: string;
+      municipality: string;
+      areaLabel: string;
+      country: string;
+      isDomestic: boolean;
+      outingIds: Set<string>;
+      visitCount: number;
+      durationMin: number;
+      firstDate: string;
+      lastDate: string;
+      latSum: number;
+      lngSum: number;
+      wSum: number;
+    }
+  >();
+
+  for (const trip of scopedTrips) {
+    for (const v of trip.visits) {
+      if (v.semanticType === 'home' || v.durationMin < MIN_STAY_DURATION_MIN) continue;
+      const placeName = resolveNamedPlaceForVisit(v, customNames);
+      if (!placeName) continue;
+      const area = lookupMunicipality(v.lat, v.lng);
+      const key = getOutingPlaceKey(v, placeName, area.code);
+      const w = Math.max(v.durationMin, 15);
+      const existing = placeMap.get(key);
+
+      if (existing) {
+        existing.outingIds.add(trip.id);
+        existing.visitCount += 1;
+        existing.durationMin += v.durationMin;
+        if (v.localDate < existing.firstDate) existing.firstDate = v.localDate;
+        const vEndDate = v.endLocalDate || v.localDate;
+        if (vEndDate > existing.lastDate) existing.lastDate = vEndDate;
+        if (!existing.address && v.address) existing.address = v.address;
+        existing.latSum += v.lat * w;
+        existing.lngSum += v.lng * w;
+        existing.wSum += w;
+      } else {
+        placeMap.set(key, {
+          key,
+          placeId: v.placeId,
+          placeName,
+          address: v.address,
+          code: area.code,
+          prefecture: area.prefecture,
+          municipality: area.municipality,
+          areaLabel: area.fullLabel,
+          country: area.country,
+          isDomestic: area.isDomestic,
+          outingIds: new Set([trip.id]),
+          visitCount: 1,
+          durationMin: v.durationMin,
+          firstDate: v.localDate,
+          lastDate: v.endLocalDate || v.localDate,
+          latSum: v.lat * w,
+          lngSum: v.lng * w,
+          wSum: w,
+        });
+      }
+    }
+  }
+
+  return Array.from(placeMap.values())
+    .map((p) => {
+      const firstVisitDate = globalFirstDateMap.get(p.key) ?? p.firstDate;
+      return {
+        key: p.key,
+        placeId: p.placeId,
+        placeName: p.placeName,
+        address: p.address,
+        code: p.code,
+        prefecture: p.prefecture,
+        municipality: p.municipality,
+        areaLabel: p.areaLabel,
+        country: p.country,
+        isDomestic: p.isDomestic,
+        outingCount: p.outingIds.size,
+        visitCount: p.visitCount,
+        durationMin: p.durationMin,
+        firstDate: p.firstDate,
+        lastDate: p.lastDate,
+        firstVisitDate,
+        isFirstVisit: periodMode !== 'all' && firstVisitDate === p.firstDate,
+        center: {
+          lat: p.latSum / Math.max(p.wSum, 1),
+          lng: p.lngSum / Math.max(p.wSum, 1),
+        },
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.outingCount - a.outingCount ||
+        b.durationMin - a.durationMin ||
+        b.visitCount - a.visitCount
+    );
+}
+
+/**
+ * Returns true if the trip contains at least one visit matching the given OutingPlaceSummary key.
+ */
+export function tripHasOutingPlace(
+  trip: DetectedTrip,
+  placeKey: string,
+  customNames: Record<string, string> = {}
+): boolean {
+  for (const v of trip.visits) {
+    if (v.semanticType === 'home' || v.durationMin < MIN_STAY_DURATION_MIN) continue;
+    const placeName = resolveNamedPlaceForVisit(v, customNames);
+    if (!placeName) continue;
+    const area = lookupMunicipality(v.lat, v.lng);
+    if (getOutingPlaceKey(v, placeName, area.code) === placeKey) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function buildTripSchedule(
   visits: VisitRecord[],
   activities: ActivityRecord[],
