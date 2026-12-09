@@ -23,7 +23,6 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
-  type TouchEvent as ReactTouchEvent,
 } from 'react';
 import type { HomeBaseInfo } from '../utils/analytics';
 import {
@@ -145,12 +144,6 @@ export function TrajectoryCinemaModal({
   );
   const [hudOutingTitle, setHudOutingTitle] = useState(track.legs[0]?.outingTitle ?? track.title);
 
-  // Swipe state for mobile left/right navigation between outings
-  const swipeStartRef = useRef<{ x: number; y: number; dx: number; locked: 'h' | 'v' | null } | null>(
-    null
-  );
-  const recentSwipeAtRef = useRef(0);
-  const [swipeDx, setSwipeDx] = useState(0);
   const [selectedPin, setSelectedPin] = useState<{
     stop: TrackStop;
     x: number;
@@ -187,9 +180,7 @@ export function TrajectoryCinemaModal({
   const renderedCalloutsRef = useRef<RenderedCalloutHit[]>([]);
   const lastCameraPoseRef = useRef<CameraPose | null>(null);
   const isExportingRef = useRef(false);
-  const exportedVideoRef = useRef<ExportVideoResult | null>(null);
   const onCloseRef = useRef(onClose);
-  const outingNavRef = useRef(outingNav);
   const speedRef = useRef<PlaybackSpeed>(initialSpeed);
   const themeRef = useRef<MapTheme>(initialTheme);
   const rafRef = useRef<number | null>(null);
@@ -213,16 +204,8 @@ export function TrajectoryCinemaModal({
   }, [isExporting]);
 
   useEffect(() => {
-    exportedVideoRef.current = exportedVideo;
-  }, [exportedVideo]);
-
-  useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
-
-  useEffect(() => {
-    outingNavRef.current = outingNav;
-  }, [outingNav]);
 
   useEffect(() => {
     themeRef.current = theme;
@@ -247,7 +230,7 @@ export function TrajectoryCinemaModal({
     );
   }, [track]);
 
-  // Mount/unmount ONLY: lock background scroll (modal only), Escape & ArrowLeft/ArrowRight keys, and abort/revoke on unmount
+  // Mount/unmount ONLY: lock background scroll (modal only), Escape key, and abort/revoke on unmount
   useEffect(() => {
     const prevOverflow = !embedded ? document.body.style.overflow : null;
     if (!embedded) {
@@ -261,14 +244,6 @@ export function TrajectoryCinemaModal({
           onCloseRef.current?.();
         } else {
           setSelectedPin(null);
-        }
-      } else if (!exportedVideoRef.current && outingNavRef.current) {
-        if (e.key === 'ArrowLeft' && outingNavRef.current.prevTitle) {
-          e.preventDefault();
-          outingNavRef.current.onPrev();
-        } else if (e.key === 'ArrowRight' && outingNavRef.current.nextTitle) {
-          e.preventDefault();
-          outingNavRef.current.onNext();
         }
       }
     };
@@ -607,18 +582,6 @@ export function TrajectoryCinemaModal({
     renderOverlayFrame(progressRef.current, performance.now(), false);
   }, [styleLoadedTick, theme, choroplethGeo, renderOverlayFrame]);
 
-  // Disable single-finger dragPan while auto-camera + swipe navigation are active so left/right swipe is effortless;
-  // switching to 「全体」 free-explore mode re-enables dragPan immediately!
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !map.dragPan) return;
-    if (autoCamera && Boolean(outingNav)) {
-      map.dragPan.disable();
-    } else {
-      map.dragPan.enable();
-    }
-  }, [autoCamera, outingNav, styleLoadedTick]);
-
   // Continuous 60fps requestAnimationFrame loop driving smooth 3-phase cinema camera & glowing trajectory
   useEffect(() => {
     // Fluid 3-phase duration (opening overview + duration-paced aerial follow + closing overview pullback)
@@ -798,71 +761,8 @@ export function TrajectoryCinemaModal({
     }
   };
 
-  const handleTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
-    if (!outingNav || isExporting || exportedVideo || e.touches.length !== 1) {
-      swipeStartRef.current = null;
-      return;
-    }
-    const target = e.target as HTMLElement | null;
-    if (
-      target?.closest(
-        'button, input, select, a, .cinema-playback-dock, .cinema-top-actions, .maplibregl-ctrl'
-      )
-    ) {
-      swipeStartRef.current = null;
-      return;
-    }
-    const t = e.touches[0];
-    swipeStartRef.current = { x: t.clientX, y: t.clientY, dx: 0, locked: null };
-    setSwipeDx(0);
-  };
-
-  const handleTouchMove = (e: ReactTouchEvent<HTMLDivElement>) => {
-    const start = swipeStartRef.current;
-    if (!start || !outingNav || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const dx = t.clientX - start.x;
-    const dy = t.clientY - start.y;
-
-    if (!start.locked) {
-      if (Math.abs(dx) < 14 && Math.abs(dy) < 14) return;
-      start.locked = Math.abs(dx) > Math.abs(dy) * 1.25 ? 'h' : 'v';
-    }
-    if (start.locked !== 'h') return;
-
-    // Gentle rubber-band resistance when there is no outing on that side
-    const blocked = (dx > 0 && !outingNav.prevTitle) || (dx < 0 && !outingNav.nextTitle);
-    const visualDx = blocked ? dx * 0.28 : Math.max(-140, Math.min(140, dx));
-    start.dx = dx;
-    setSwipeDx(visualDx);
-  };
-
-  const handleTouchEnd = () => {
-    const start = swipeStartRef.current;
-    swipeStartRef.current = null;
-    setSwipeDx(0);
-
-    if (!start || start.locked !== 'h' || !outingNav) return;
-    if (Math.abs(start.dx) >= 18) {
-      recentSwipeAtRef.current = performance.now();
-    }
-    if (start.dx <= -52 && outingNav.nextTitle) {
-      setSelectedPin(null);
-      outingNav.onNext();
-    } else if (start.dx >= 52 && outingNav.prevTitle) {
-      setSelectedPin(null);
-      outingNav.onPrev();
-    }
-  };
-
-  const handleTouchCancel = () => {
-    swipeStartRef.current = null;
-    setSwipeDx(0);
-  };
-
   const handleStageClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     if (isExporting || exportedVideo) return;
-    if (performance.now() - recentSwipeAtRef.current < 280) return;
 
     const target = e.target as HTMLElement | null;
     if (
@@ -940,16 +840,6 @@ export function TrajectoryCinemaModal({
   const distText = formatCinemaDistanceKm(hudDistanceKm);
 
   const navUnit = outingNav?.unitLabel ?? 'おでかけ';
-  const swipeFeedbackText =
-    Math.abs(swipeDx) >= 22 && outingNav
-      ? swipeDx < 0
-        ? outingNav.nextTitle
-          ? `最近へ: ${outingNav.nextTitle}`
-          : `最新の${navUnit}です`
-        : outingNav.prevTitle
-          ? `昔へ: ${outingNav.prevTitle}`
-          : `最古の${navUnit}です`
-      : null;
 
   return (
     <div
@@ -960,14 +850,7 @@ export function TrajectoryCinemaModal({
       aria-label={`${track.title} の移動軌跡アニメーション`}
     >
       {/* MapLibre GL Canvas + Synchronized 60fps Glowing Light-Beam Overlay */}
-      <div
-        className="cinema-stage"
-        onClick={handleStageClick}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchCancel}
-      >
+      <div className="cinema-stage" onClick={handleStageClick}>
         <div ref={mapContainerRef} id="cinema-map-canvas" className="cinema-map-layer" />
         <canvas ref={overlayCanvasRef} id="cinema-glow-canvas" className="cinema-overlay-canvas" />
         {mapError && (
@@ -1040,7 +923,7 @@ export function TrajectoryCinemaModal({
           );
         })()}
 
-        {/* Left (昔) / Right (最近) Navigation Arrows (complements mobile swipe & Arrow keys) */}
+        {/* Left (昔) / Right (最近) Navigation Buttons */}
         {outingNav && !isExporting && !exportedVideo && (
           <>
             <button
@@ -1050,7 +933,10 @@ export function TrajectoryCinemaModal({
               aria-label={outingNav.prevTitle ? `前の${navUnit}（昔）: ${outingNav.prevTitle}` : `これより前の${navUnit}はありません`}
               title={outingNav.prevTitle ? `昔へ: ${outingNav.prevTitle}` : undefined}
               disabled={!outingNav.prevTitle}
-              onClick={outingNav.onPrev}
+              onClick={() => {
+                setSelectedPin(null);
+                outingNav.onPrev();
+              }}
             >
               <ChevronLeft size={22} aria-hidden="true" />
             </button>
@@ -1061,25 +947,14 @@ export function TrajectoryCinemaModal({
               aria-label={outingNav.nextTitle ? `次の${navUnit}（最近）: ${outingNav.nextTitle}` : `これより新しい${navUnit}はありません`}
               title={outingNav.nextTitle ? `最近へ: ${outingNav.nextTitle}` : undefined}
               disabled={!outingNav.nextTitle}
-              onClick={outingNav.onNext}
+              onClick={() => {
+                setSelectedPin(null);
+                outingNav.onNext();
+              }}
             >
               <ChevronRight size={22} aria-hidden="true" />
             </button>
           </>
-        )}
-
-        {/* Live Swipe Preview Pill */}
-        {swipeFeedbackText && (
-          <div
-            className="cinema-swipe-pill"
-            style={{
-              transform: `translate(calc(-50% + ${Math.round(swipeDx * 0.25)}px), -50%)`,
-            }}
-          >
-            {swipeDx > 0 && <ChevronLeft size={16} aria-hidden="true" />}
-            <span>{swipeFeedbackText}</span>
-            {swipeDx < 0 && <ChevronRight size={16} aria-hidden="true" />}
-          </div>
         )}
 
         {/* TOP-LEFT CINEMA HUD: 年月日・日時・移動距離・現在地 */}

@@ -337,7 +337,7 @@ export default function App() {
     return buildPeriodOutingTrack(filteredTrips, homeBase, periodTitle, maskHomeRadiusKm);
   }, [activeTab, cinemaSelection, filteredTrips, homeBase, periodTitle, maskHomeRadiusKm]);
 
-  // Chronological Left (昔) / Right (最近) swipe & arrow navigation for individual outings, years, and months
+  // Chronological Left (昔) / Right (最近) button navigation for individual outings, years, and months
   const cinemaOutingNav: CinemaOutingNav | undefined = useMemo(() => {
     if (activeTab !== 'animation') return undefined;
 
