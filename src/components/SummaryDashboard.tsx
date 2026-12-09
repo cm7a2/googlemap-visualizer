@@ -93,6 +93,8 @@ export function SummaryDashboard({
 }: SummaryDashboardProps) {
   const [rankingMode, setRankingMode] = useState<'muni' | 'pref'>('muni');
   const [coverageMode, setCoverageMode] = useState<'pref' | 'muni'>('pref');
+  const [prefCoverageSort, setPrefCoverageSort] = useState<'rate' | 'jis'>('rate');
+  const [prefCoverageAll, setPrefCoverageAll] = useState(false);
 
   const showMonthlyRate = period.mode === 'all' || period.mode === 'year';
   const safeMonths = Math.max(1, periodMonthCount);
@@ -126,6 +128,19 @@ export function SummaryDashboard({
   const visibleTransports = transportStats.filter((t) => t.distanceKm >= 0.5).slice(0, 6);
   const overnightPct =
     scopedTrips.length > 0 ? Math.round((insights.overnightCount / scopedTrips.length) * 100) : 0;
+
+  const displayedPrefCoverage = insights.prefectureMuniProgress
+    .filter((item) => prefCoverageAll || item.visitedCount > 0)
+    .slice()
+    .sort((a, b) => {
+      if (prefCoverageSort === 'rate') {
+        return (
+          b.coveragePct - a.coveragePct ||
+          b.visitedCount - a.visitedCount
+        );
+      }
+      return 0;
+    });
 
   return (
     <div className="section-stack" role="tabpanel" aria-label="サマリ">
@@ -190,8 +205,8 @@ export function SummaryDashboard({
             <span className="kpi-unit">/ 47</span>
           </div>
           <span className="kpi-note tabular">
-            {period.mode !== 'all' && firstTimeVisits.prefectures.length > 0
-              ? `初訪問 +${firstTimeVisits.prefectures.length} · 制覇率 ${coveragePct}%`
+            {period.mode !== 'all' && firstTimeVisits.firstTimePrefectureCount > 0
+              ? `初訪問 +${firstTimeVisits.firstTimePrefectureCount} · 制覇率 ${coveragePct}%`
               : overseasCountries.length > 0
                 ? `制覇率 ${coveragePct}% · 海外 ${overseasCountries.length}ヶ国`
                 : `全国制覇率 ${coveragePct}%`}
@@ -207,60 +222,64 @@ export function SummaryDashboard({
             </span>
           </div>
           <span className="kpi-note tabular">
-            {period.mode !== 'all' && firstTimeVisits.totalMunicipalityCount > 0
-              ? `初訪問 +${firstTimeVisits.totalMunicipalityCount} · 制覇率 ${muniCoveragePctStr}%`
+            {period.mode !== 'all' && firstTimeVisits.firstTimeMunicipalityCount > 0
+              ? `初訪問 +${firstTimeVisits.firstTimeMunicipalityCount} · 制覇率 ${muniCoveragePctStr}%`
               : `全国制覇率 ${muniCoveragePctStr}%`}
           </span>
         </div>
       </section>
 
-      {/* First-Time Visited Prefectures & Municipalities Cards */}
+      {/* All Visited Prefectures & Municipalities Cards (First-time visits highlighted!) */}
       <div className="summary-two-col">
-        {/* First-time Prefectures */}
+        {/* All Visited Prefectures with First-Time Highlight */}
         <section
           id="card-first-time-prefectures"
           className="surface-card"
-          aria-label="初めて訪れた都道府県"
+          aria-label="訪れた都道府県一覧"
         >
           <div className="card-header">
             <div>
               <h2 className="card-title summary-card-heading">
                 <Sparkles size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                {period.mode === 'all'
-                  ? '訪れた都道府県（初回訪問順・都道府県別）'
-                  : `${periodNoun}に初めて訪れた都道府県`}
+                {periodNoun}に訪れた都道府県
               </h2>
               <p className="card-subtitle">
                 {period.mode === 'all'
-                  ? '年単位・月単位に切り替えると、その期間に初訪問した都道府県を抽出できます'
-                  : 'それ以前のおでかけ履歴にない初訪問の都道府県（北→南順）'}
+                  ? '北→南順に表示（年単位・月単位では初訪問をハイライト）'
+                  : '北→南順に表示 · ハイライト（初）はこの期間に初めて訪れた都道府県'}
               </p>
             </div>
             <span className="summary-count-pill tabular">
-              {firstTimeVisits.prefectures.length}件
+              {period.mode !== 'all' && firstTimeVisits.firstTimePrefectureCount > 0
+                ? `${firstTimeVisits.prefectures.length}件（初 ${firstTimeVisits.firstTimePrefectureCount}）`
+                : `${firstTimeVisits.prefectures.length}件`}
             </span>
           </div>
 
           {firstTimeVisits.prefectures.length === 0 ? (
-            <div className="summary-empty-note">
-              {scopedTrips.length === 0
-                ? 'この期間のおでかけ記録はありません。'
-                : `${periodNoun}に初めて訪れた都道府県はありません（すべてリピート訪問です）。`}
-            </div>
+            <div className="summary-empty-note">この期間のおでかけ記録はありません。</div>
           ) : (
             <div className="first-visit-chip-grid">
               {firstTimeVisits.prefectures.map((item) => (
                 <button
                   key={item.prefecture}
                   type="button"
-                  className={`first-visit-chip ${item.isDomestic ? '' : 'overseas'}`}
-                  title={`${item.prefecture}のおでかけ一覧を見る（初回: ${item.firstVisitDate}）`}
+                  className={`first-visit-chip ${item.isFirstVisit ? 'is-first' : 'is-repeat'} ${item.isDomestic ? '' : 'overseas'}`}
+                  title={
+                    item.isFirstVisit
+                      ? `${item.prefecture}（初訪問: ${item.firstVisitDate}）のおでかけ一覧を見る`
+                      : `${item.prefecture}（この期間: ${item.periodVisitDate} / 初訪問: ${item.firstVisitDate}）のおでかけ一覧を見る`
+                  }
                   onClick={() => onJumpToArea({ kind: 'pref', value: item.prefecture })}
                 >
+                  {item.isFirstVisit && <span className="first-badge">初</span>}
                   {!item.isDomestic && <Globe size={12} aria-hidden="true" />}
                   <span className="first-visit-chip-name">{item.prefecture}</span>
                   <span className="first-visit-chip-date tabular">
-                    {formatShortDate(item.firstVisitDate, period.mode)}
+                    {formatShortDate(
+                      item.isFirstVisit ? item.firstVisitDate : item.periodVisitDate,
+                      period.mode
+                    )}
                   </span>
                 </button>
               ))}
@@ -268,35 +287,33 @@ export function SummaryDashboard({
           )}
         </section>
 
-        {/* First-time Municipalities grouped & sorted by Prefecture */}
+        {/* All Visited Municipalities grouped & sorted by Prefecture with First-Time Highlight */}
         <section
           id="card-first-time-municipalities"
           className="surface-card"
-          aria-label="初めて訪れた市区町村"
+          aria-label="訪れた市区町村一覧"
         >
           <div className="card-header">
             <div>
               <h2 className="card-title summary-card-heading">
                 <Flag size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                {period.mode === 'all'
-                  ? '訪れた市区町村（都道府県別）'
-                  : `${periodNoun}に初めて訪れた市区町村`}
+                {periodNoun}に訪れた市区町村
               </h2>
               <p className="card-subtitle">
-                都道府県単位（北海道→沖縄順）で見やすく整理しています
+                {period.mode === 'all'
+                  ? '都道府県単位（北→南順）で見やすく整理しています'
+                  : '都道府県単位（北→南順） · ハイライト（初）はこの期間の初訪問'}
               </p>
             </div>
             <span className="summary-count-pill tabular">
-              {firstTimeVisits.totalMunicipalityCount}エリア
+              {period.mode !== 'all' && firstTimeVisits.firstTimeMunicipalityCount > 0
+                ? `${firstTimeVisits.totalMunicipalityCount}件（初 ${firstTimeVisits.firstTimeMunicipalityCount}）`
+                : `${firstTimeVisits.totalMunicipalityCount}エリア`}
             </span>
           </div>
 
           {firstTimeVisits.municipalityGroups.length === 0 ? (
-            <div className="summary-empty-note">
-              {scopedTrips.length === 0
-                ? 'この期間のおでかけ記録はありません。'
-                : `${periodNoun}に初めて訪れた市区町村はありません（すべてリピート訪問です）。`}
-            </div>
+            <div className="summary-empty-note">この期間のおでかけ記録はありません。</div>
           ) : (
             <div className="first-visit-pref-groups">
               {firstTimeVisits.municipalityGroups.map((group) => (
@@ -310,6 +327,11 @@ export function SummaryDashboard({
                       {!group.isDomestic && <Globe size={12} aria-hidden="true" />}
                       <span>{group.prefecture}</span>
                       <span className="first-visit-pref-count tabular">{group.items.length}</span>
+                      {period.mode !== 'all' && group.firstTimeCount > 0 && (
+                        <span className="first-visit-pref-first-badge tabular">
+                          初 {group.firstTimeCount}
+                        </span>
+                      )}
                     </button>
                   </div>
                   <div className="first-visit-muni-list">
@@ -317,13 +339,21 @@ export function SummaryDashboard({
                       <button
                         key={m.code}
                         type="button"
-                        className="first-visit-muni-chip"
-                        title={`${m.fullLabel}（初回: ${m.firstVisitDate}）のおでかけ一覧を見る`}
+                        className={`first-visit-muni-chip ${m.isFirstVisit ? 'is-first' : ''}`}
+                        title={
+                          m.isFirstVisit
+                            ? `${m.fullLabel}（初訪問: ${m.firstVisitDate}）のおでかけ一覧を見る`
+                            : `${m.fullLabel}（この期間: ${m.periodVisitDate} / 初訪問: ${m.firstVisitDate}）のおでかけ一覧を見る`
+                        }
                         onClick={() => onJumpToArea({ kind: 'muni', value: m.code })}
                       >
+                        {m.isFirstVisit && <span className="first-badge">初</span>}
                         <span>{m.municipality}</span>
                         <span className="first-visit-chip-date tabular">
-                          {formatShortDate(m.firstVisitDate, period.mode)}
+                          {formatShortDate(
+                            m.isFirstVisit ? m.firstVisitDate : m.periodVisitDate,
+                            period.mode
+                          )}
                         </span>
                       </button>
                     ))}
@@ -765,6 +795,110 @@ export function SummaryDashboard({
           )}
         </section>
       </div>
+
+      {/* Per-Prefecture Municipality Coverage Card */}
+      <section
+        id="card-prefecture-muni-coverage"
+        className="surface-card"
+        aria-label="都道府県別の市区町村制覇状況"
+      >
+        <div className="card-header">
+          <div>
+            <h2 className="card-title summary-card-heading">
+              <MapPin size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+              都道府県別 市区町村制覇状況
+            </h2>
+            <p className="card-subtitle tabular">
+              各都道府県内の市区町村制覇率（タップでお出かけ先一覧へ）
+            </p>
+          </div>
+          <div className="pref-coverage-controls">
+            <div className="segmented" role="tablist" aria-label="表示範囲">
+              <button
+                id="pref-coverage-visited"
+                type="button"
+                role="tab"
+                aria-selected={!prefCoverageAll}
+                className={`segmented-btn ${!prefCoverageAll ? 'active' : ''}`}
+                style={{ padding: '4px 9px', minHeight: 28, fontSize: '0.74rem' }}
+                onClick={() => setPrefCoverageAll(false)}
+              >
+                訪問済み ({prefectures.length})
+              </button>
+              <button
+                id="pref-coverage-all"
+                type="button"
+                role="tab"
+                aria-selected={prefCoverageAll}
+                className={`segmented-btn ${prefCoverageAll ? 'active' : ''}`}
+                style={{ padding: '4px 9px', minHeight: 28, fontSize: '0.74rem' }}
+                onClick={() => setPrefCoverageAll(true)}
+              >
+                全47都道府県
+              </button>
+            </div>
+            <div className="segmented" role="tablist" aria-label="並び順">
+              <button
+                id="pref-coverage-sort-rate"
+                type="button"
+                role="tab"
+                aria-selected={prefCoverageSort === 'rate'}
+                className={`segmented-btn ${prefCoverageSort === 'rate' ? 'active' : ''}`}
+                style={{ padding: '4px 9px', minHeight: 28, fontSize: '0.74rem' }}
+                onClick={() => setPrefCoverageSort('rate')}
+              >
+                制覇率順
+              </button>
+              <button
+                id="pref-coverage-sort-jis"
+                type="button"
+                role="tab"
+                aria-selected={prefCoverageSort === 'jis'}
+                className={`segmented-btn ${prefCoverageSort === 'jis' ? 'active' : ''}`}
+                style={{ padding: '4px 9px', minHeight: 28, fontSize: '0.74rem' }}
+                onClick={() => setPrefCoverageSort('jis')}
+              >
+                北→南順
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {displayedPrefCoverage.length === 0 ? (
+          <div className="summary-empty-note">この期間に訪れた国内の都道府県はありません。</div>
+        ) : (
+          <div className="pref-muni-coverage-grid">
+            {displayedPrefCoverage.map((item) => {
+              const pctText = `${formatCoveragePct(item.visitedCount, item.totalCount, 1)}%`;
+              const barPct =
+                item.visitedCount > 0 ? Math.max(2, Math.min(100, item.coveragePct)) : 0;
+              const isComplete = item.totalCount > 0 && item.visitedCount >= item.totalCount;
+              return (
+                <button
+                  key={item.prefecture}
+                  type="button"
+                  className={`pref-coverage-row-btn ${item.visitedCount === 0 ? 'unvisited' : ''}`}
+                  onClick={() => onJumpToArea({ kind: 'pref', value: item.prefecture })}
+                >
+                  <div className="region-progress-head">
+                    <span className="region-name">{item.prefecture}</span>
+                    <span className="region-fraction tabular">
+                      <strong>{item.visitedCount}</strong> / {item.totalCount}
+                      <span className="region-pct"> ({pctText})</span>
+                    </span>
+                  </div>
+                  <div className="region-bar-track">
+                    <div
+                      className={`region-bar-fill ${isComplete ? 'complete' : ''}`}
+                      style={{ width: `${barPct}%` }}
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {/* Period Time-Series Chart */}
       {timeSeries.length > 0 && (

@@ -101,7 +101,7 @@ export function TrajectoryCinemaModal({
   onThemeChange,
   initialSpeed = 1,
   onSpeedChange,
-  initialRotationMode = 'subtle',
+  initialRotationMode = 'dynamic',
   onRotationModeChange,
   embedded = false,
   periodSwitchLabel,
@@ -637,10 +637,10 @@ export function TrajectoryCinemaModal({
 
   // Continuous 60fps requestAnimationFrame loop driving smooth 3-phase cinema camera & glowing trajectory
   useEffect(() => {
-    // Fluid 3-phase duration (opening overview + duration-paced aerial follow + closing overview pullback)
+    // Calm, legible 3-phase duration so close-up overnight zooms & camera rotations feel smooth rather than rushed
     const baseCoreMs = track.isPeriodTrack
-      ? Math.min(15500, Math.max(10200, 7200 + track.outingCount * 540))
-      : Math.min(9800, Math.max(7200, 6200 + track.legs.length * 380));
+      ? Math.min(26000, Math.max(16500, 11500 + track.outingCount * 850))
+      : Math.min(16500, Math.max(11500, 9800 + track.legs.length * 600));
 
     lastFrameMsRef.current = performance.now();
 
@@ -1383,7 +1383,7 @@ export function TrajectoryCinemaModal({
             id="cinema-rotation"
             type="button"
             className={`playback-speed-btn ${rotationMode !== 'off' ? 'active' : ''}`}
-            title={`${CAMERA_ROTATION_PRESETS[rotationMode].title}（クリックで切替: 回転:弱 → 回転:強 → 回転:超強 → 回転OFF）`}
+            title={`${CAMERA_ROTATION_PRESETS[rotationMode].title}（クリックで切替: 回転:弱 → 回転:中 → 回転:強 → 回転OFF）`}
             aria-label={`カメラ回転設定: ${CAMERA_ROTATION_PRESETS[rotationMode].label}`}
             disabled={isExporting}
             style={{

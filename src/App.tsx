@@ -438,7 +438,7 @@ export default function App() {
 
   const [cinemaTheme, setCinemaTheme] = useState<CinemaMapTheme>('dark');
   const [cinemaSpeed, setCinemaSpeed] = useState<CinemaPlaybackSpeed>(1);
-  const [cinemaRotation, setCinemaRotation] = useState<CinemaRotationMode>('subtle');
+  const [cinemaRotation, setCinemaRotation] = useState<CinemaRotationMode>('dynamic');
 
   const maskHomeRadiusKm = hideHomeVicinity ? 5 : 0;
 

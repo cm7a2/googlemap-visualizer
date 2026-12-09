@@ -1132,19 +1132,28 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
       { mode: 'year', year: 2025, month: 1 }
     );
 
-    // 神奈川県 was already visited in 2024, so only 北海道 and 沖縄県 are first-time prefectures in 2025,
-    // sorted North -> South (北海道 before 沖縄県)!
-    expect(first2025.prefectures.map((p) => p.prefecture)).toEqual(['北海道', '沖縄県']);
+    // ALL visited prefectures in 2025 are returned in North -> South order (北海道, 神奈川県, 沖縄県),
+    // with ONLY 北海道 and 沖縄県 highlighted as first-time visits (神奈川県 was already visited in 2024)!
+    expect(first2025.prefectures.map((p) => p.prefecture)).toEqual(['北海道', '神奈川県', '沖縄県']);
+    expect(first2025.prefectures.filter((p) => p.isFirstVisit).map((p) => p.prefecture)).toEqual([
+      '北海道',
+      '沖縄県',
+    ]);
+    expect(first2025.firstTimePrefectureCount).toBe(2);
 
-    // Municipalities: 鎌倉市 is excluded (repeat from 2024), while 箱根町 (new muni in 神奈川県),
-    // 札幌市 (北海道), and 那覇市 (沖縄県) are included and grouped in North -> South prefecture order!
+    // ALL visited municipalities in 2025 are returned grouped in North -> South prefecture order,
+    // with 鎌倉市 marked isFirstVisit=false (repeat from 2024) and 箱根町/札幌市/那覇市 marked isFirstVisit=true!
     expect(first2025.municipalityGroups.map((g) => g.prefecture)).toEqual([
       '北海道',
       '神奈川県',
       '沖縄県',
     ]);
     const kGroup = first2025.municipalityGroups.find((g) => g.prefecture === '神奈川県')!;
-    expect(kGroup.items.map((m) => m.municipality)).toEqual(['箱根町']);
+    expect(kGroup.items.map((m) => m.municipality).sort()).toEqual(['箱根町', '鎌倉市'].sort());
+    expect(kGroup.items.filter((m) => m.isFirstVisit).map((m) => m.municipality)).toEqual(['箱根町']);
+    expect(kGroup.firstTimeCount).toBe(1);
+    expect(first2025.firstTimeMunicipalityCount).toBe(3);
+    expect(first2025.totalMunicipalityCount).toBe(4);
     expect(getPrefectureSortIndex('北海道')).toBeLessThan(getPrefectureSortIndex('神奈川県'));
     expect(getPrefectureSortIndex('神奈川県')).toBeLessThan(getPrefectureSortIndex('沖縄県'));
 
@@ -1168,13 +1177,18 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(candidates.some((c) => c.areaLabel.includes('世田谷区'))).toBe(true);
     expect(new Set(candidates.map((c) => c.code)).size).toBe(candidates.length);
 
-    // Municipality coverage totals sum cleanly across all 7 regions to exact nationwide indexed count (1,742)
+    // Municipality coverage totals sum cleanly across all 7 regions AND all 47 prefectures to exact 1,742
     expect(insights.totalDomesticMunicipalities).toBe(1742);
     expect(insights.visitedDomesticMunicipalityCount).toBe(4);
     const regionMuniSum = insights.regions.reduce((s, r) => s + r.totalMunicipalityCount, 0);
     expect(regionMuniSum).toBe(insights.totalDomesticMunicipalities);
     const visitedRegionMuniSum = insights.regions.reduce((s, r) => s + r.visitedMunicipalityCount, 0);
     expect(visitedRegionMuniSum).toBe(insights.visitedDomesticMunicipalityCount);
+    expect(insights.prefectureMuniProgress).toHaveLength(47);
+    expect(insights.prefectureMuniProgress.reduce((s, p) => s + p.totalCount, 0)).toBe(1742);
+    const kanagawaProgress = insights.prefectureMuniProgress.find((p) => p.prefecture === '神奈川県')!;
+    expect(kanagawaProgress.visitedCount).toBe(2);
+    expect(kanagawaProgress.totalCount).toBe(33);
   });
 
   it('deduplicates multiple workplace buildings inside the same municipality and applies extreme rotation + overnight close-up zoom', () => {

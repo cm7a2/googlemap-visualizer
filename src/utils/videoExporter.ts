@@ -118,11 +118,11 @@ export function computeVideoExportTiming({
   const baseTotalMs =
     (durationMs ??
       (isPeriodTrack
-        ? Math.min(15000, Math.max(9800, 6800 + outingCount * 540))
-        : 8200)) + recommendedExtraMs;
+        ? Math.min(23000, Math.max(15000, 10800 + outingCount * 760))
+        : 12200)) + recommendedExtraMs;
   const safeSpeed = Math.max(0.4, Math.min(2.5, speed || 1));
-  const animDurationMs = Math.min(28000, Math.max(4500, Math.round(baseTotalMs / safeSpeed)));
-  const closingHoldMs = 550;
+  const animDurationMs = Math.min(36000, Math.max(6000, Math.round(baseTotalMs / safeSpeed)));
+  const closingHoldMs = 650;
   return {
     animDurationMs,
     closingHoldMs,
@@ -282,7 +282,7 @@ export async function exportTrajectoryVideo({
   isDark,
   aspect,
   speed = 1,
-  rotationMode = 'subtle',
+  rotationMode = 'dynamic',
   durationMs,
   onProgress,
   signal,

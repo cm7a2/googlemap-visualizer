@@ -3259,7 +3259,7 @@ a:focus-visible {
   line-height: 1.6;
 }
 
-/* First-time Prefectures */
+/* All Visited Prefectures (with First-Visit Highlight) */
 .first-visit-chip-grid {
   display: flex;
   flex-wrap: wrap;
@@ -3269,11 +3269,11 @@ a:focus-visible {
 .first-visit-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   padding: 6px 11px;
   border-radius: 999px;
-  border: 1px solid var(--accent-border);
-  background: var(--accent-soft);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
   color: var(--ink-primary);
   font-size: 0.82rem;
   font-weight: 600;
@@ -3286,10 +3286,47 @@ a:focus-visible {
   border-color: var(--accent);
 }
 
+.first-visit-chip.is-first {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(249, 115, 22, 0.14));
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #9a3412;
+  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.16);
+}
+
 .first-visit-chip.overseas {
   background: #e0f2fe;
   border-color: #bae6fd;
   color: #0369a1;
+}
+
+.first-visit-chip.overseas.is-first {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.18), rgba(245, 158, 11, 0.16));
+  border-color: rgba(245, 158, 11, 0.7);
+  color: #0c4a6e;
+}
+
+.first-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  height: 17px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #f59e0b, #ea580c);
+  color: #ffffff;
+  font-size: 0.65rem;
+  font-weight: 800;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.first-visit-pref-first-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.18);
+  color: #b45309;
+  font-size: 0.68rem;
+  font-weight: 800;
 }
 
 .first-visit-chip-date {
@@ -3298,7 +3335,7 @@ a:focus-visible {
   color: var(--ink-muted);
 }
 
-/* First-time Municipalities grouped by Prefecture */
+/* All Visited Municipalities grouped by Prefecture */
 .first-visit-pref-groups {
   display: flex;
   flex-direction: column;
@@ -3373,9 +3410,62 @@ a:focus-visible {
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
+.first-visit-muni-chip.is-first {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(249, 115, 22, 0.13));
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #9a3412;
+  box-shadow: 0 1px 6px rgba(245, 158, 11, 0.15);
+}
+
 .first-visit-muni-chip:hover {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+
+/* Per-Prefecture Municipality Coverage Grid */
+.pref-coverage-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pref-muni-coverage-grid {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: 10px 18px;
+  max-height: 400px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+@media (min-width: 720px) {
+  .pref-muni-coverage-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.pref-coverage-row-btn {
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 5px 6px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.pref-coverage-row-btn:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border-hairline);
+}
+
+.pref-coverage-row-btn.unvisited {
+  opacity: 0.6;
 }
 
 /* Top Visited Ranking */
