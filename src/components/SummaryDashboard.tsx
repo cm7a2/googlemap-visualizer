@@ -51,15 +51,24 @@ function formatShortDate(ymd: string, periodMode: PeriodFilter['mode']): string 
   if (parts.length !== 3) return ymd;
   const y = Number(parts[0]);
   const m = Number(parts[1]);
-  const d = Number(parts[2]);
-  if (periodMode === 'all') return `${y}/${m}`;
-  if (periodMode === 'year') return `${m}/${d}`;
-  return `${d}日`;
+  const dd = String(Number(parts[2])).padStart(2, '0');
+  if (periodMode === 'all') return `${y}年${m}月${dd}日`;
+  return `${m}月${dd}日`;
 }
 
 function formatAvgOneDecimal(value: number): string {
   return value.toLocaleString('ja-JP', {
     minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
+}
+
+function formatCoveragePct(visited: number, total: number, decimals = 1): string {
+  if (total <= 0) return '0';
+  const pct = (visited / total) * 100;
+  if (decimals === 0) return String(Math.round(pct));
+  return pct.toLocaleString('ja-JP', {
+    minimumFractionDigits: pct > 0 && pct < 10 ? 1 : 1,
     maximumFractionDigits: 1,
   });
 }
@@ -83,8 +92,9 @@ export function SummaryDashboard({
   onSelectTrip,
 }: SummaryDashboardProps) {
   const [rankingMode, setRankingMode] = useState<'muni' | 'pref'>('muni');
+  const [coverageMode, setCoverageMode] = useState<'pref' | 'muni'>('pref');
 
-  const showMonthlyAvg = period.mode === 'all' || period.mode === 'year';
+  const showMonthlyRate = period.mode === 'all' || period.mode === 'year';
   const safeMonths = Math.max(1, periodMonthCount);
   const avgMonthlyDistanceKm = summaryTotalDistanceKm / safeMonths;
   const avgMonthlyOutings = scopedTrips.length / safeMonths;
@@ -98,6 +108,11 @@ export function SummaryDashboard({
         : '全期間';
 
   const coveragePct = Math.round((prefectures.length / 47) * 100);
+  const muniCoveragePctStr = formatCoveragePct(
+    insights.visitedDomesticMunicipalityCount,
+    insights.totalDomesticMunicipalities,
+    1
+  );
   const topMunicipalities = municipalities.slice(0, 10);
   const topPrefectures = [...prefectures, ...overseasCountries]
     .sort((a, b) => b.outingCount - a.outingCount || b.durationMin - a.durationMin)
@@ -126,12 +141,12 @@ export function SummaryDashboard({
           </div>
           <span
             className="kpi-note tabular"
-            title={showMonthlyAvg ? `収録期間（${safeMonths}ヶ月）の平均` : undefined}
+            title={showMonthlyRate ? `収録期間（${safeMonths}ヶ月）あたり` : undefined}
           >
-            {showMonthlyAvg
-              ? `月平均 ${Math.round(avgMonthlyDistanceKm).toLocaleString('ja-JP')} km`
+            {showMonthlyRate
+              ? `${Math.round(avgMonthlyDistanceKm).toLocaleString('ja-JP')} km/月`
               : scopedTrips.length > 0
-                ? `1回平均 ${Math.round(insights.avgTripDistanceKm).toLocaleString('ja-JP')} km`
+                ? `${Math.round(insights.avgTripDistanceKm).toLocaleString('ja-JP')} km/回`
                 : 'おでかけ移動の合計'}
           </span>
         </div>
@@ -144,10 +159,10 @@ export function SummaryDashboard({
           </div>
           <span
             className="kpi-note tabular"
-            title={showMonthlyAvg ? `収録期間（${safeMonths}ヶ月）の平均` : undefined}
+            title={showMonthlyRate ? `収録期間（${safeMonths}ヶ月）あたり` : undefined}
           >
-            {showMonthlyAvg
-              ? `月平均 ${formatAvgOneDecimal(avgMonthlyOutings)}回 · 宿泊 ${insights.overnightCount} / 日帰り ${insights.dayTripCount}`
+            {showMonthlyRate
+              ? `${formatAvgOneDecimal(avgMonthlyOutings)} 回/月 · 宿泊 ${insights.overnightCount} / 日帰り ${insights.dayTripCount}`
               : `宿泊 ${insights.overnightCount}回 · 日帰り ${insights.dayTripCount}回`}
           </span>
         </div>
@@ -160,11 +175,11 @@ export function SummaryDashboard({
           </div>
           <span
             className="kpi-note tabular"
-            title={showMonthlyAvg ? `収録期間（${safeMonths}ヶ月）の平均` : undefined}
+            title={showMonthlyRate ? `収録期間（${safeMonths}ヶ月）あたり` : undefined}
           >
-            {showMonthlyAvg
-              ? `月平均 ${formatAvgOneDecimal(avgMonthlyDays)}日 · 総宿泊 ${insights.totalNights}泊`
-              : `総宿泊 ${insights.totalNights}泊 · 平均 ${formatAvgOneDecimal(insights.avgTripDays)}日/回`}
+            {showMonthlyRate
+              ? `${formatAvgOneDecimal(avgMonthlyDays)} 日/月 · 総宿泊 ${insights.totalNights}泊`
+              : `総宿泊 ${insights.totalNights}泊 · ${formatAvgOneDecimal(insights.avgTripDays)} 日/回`}
           </span>
         </div>
 
@@ -186,13 +201,15 @@ export function SummaryDashboard({
         <div className="kpi-card">
           <span className="kpi-label">訪れた市区町村</span>
           <div className="kpi-value-row">
-            <span className="kpi-value tabular">{municipalities.length}</span>
-            <span className="kpi-unit">エリア</span>
+            <span className="kpi-value tabular">{insights.visitedDomesticMunicipalityCount}</span>
+            <span className="kpi-unit tabular">
+              / {insights.totalDomesticMunicipalities.toLocaleString('ja-JP')}
+            </span>
           </div>
           <span className="kpi-note tabular">
             {period.mode !== 'all' && firstTimeVisits.totalMunicipalityCount > 0
-              ? `うち初訪問 +${firstTimeVisits.totalMunicipalityCount}エリア`
-              : '都道府県・市区町村で集計'}
+              ? `初訪問 +${firstTimeVisits.totalMunicipalityCount} · 制覇率 ${muniCoveragePctStr}%`
+              : `全国制覇率 ${muniCoveragePctStr}%`}
           </span>
         </div>
       </section>
@@ -602,11 +619,11 @@ export function SummaryDashboard({
 
       {/* Regional 47-Prefecture Progress + Transport Breakdown */}
       <div className="summary-two-col">
-        {/* Regional Coverage Card */}
+        {/* Regional Coverage Card (Prefectures & Municipalities) */}
         <section
           id="card-regional-coverage"
           className="surface-card"
-          aria-label="地方別の都道府県制覇状況"
+          aria-label="地方別の制覇状況"
         >
           <div className="card-header">
             <div>
@@ -614,31 +631,68 @@ export function SummaryDashboard({
                 <MapPin size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
                 地方別 制覇状況
               </h2>
-              <p className="card-subtitle">
-                国内47都道府県のうち {prefectures.length}都道府県を訪問（{coveragePct}%）
+              <p className="card-subtitle tabular">
+                {coverageMode === 'pref'
+                  ? `国内47都道府県のうち ${prefectures.length}都道府県を訪問（${coveragePct}%）`
+                  : `全国${insights.totalDomesticMunicipalities.toLocaleString('ja-JP')}市区町村のうち ${insights.visitedDomesticMunicipalityCount.toLocaleString('ja-JP')}市区町村を訪問（${muniCoveragePctStr}%）`}
               </p>
+            </div>
+            <div className="segmented" role="tablist" aria-label="制覇率の集計単位">
+              <button
+                id="coverage-mode-pref"
+                type="button"
+                role="tab"
+                aria-selected={coverageMode === 'pref'}
+                className={`segmented-btn ${coverageMode === 'pref' ? 'active' : ''}`}
+                style={{ padding: '4px 10px', minHeight: 28, fontSize: '0.75rem' }}
+                onClick={() => setCoverageMode('pref')}
+              >
+                都道府県
+              </button>
+              <button
+                id="coverage-mode-muni"
+                type="button"
+                role="tab"
+                aria-selected={coverageMode === 'muni'}
+                className={`segmented-btn ${coverageMode === 'muni' ? 'active' : ''}`}
+                style={{ padding: '4px 10px', minHeight: 28, fontSize: '0.75rem' }}
+                onClick={() => setCoverageMode('muni')}
+              >
+                市区町村
+              </button>
             </div>
           </div>
 
           <div className="region-progress-list">
             {insights.regions.map((reg) => {
-              const pct = Math.round((reg.visitedCount / reg.totalCount) * 100);
+              const visited =
+                coverageMode === 'pref' ? reg.visitedCount : reg.visitedMunicipalityCount;
+              const total =
+                coverageMode === 'pref' ? reg.totalCount : reg.totalMunicipalityCount;
+              const rawPct = total > 0 ? (visited / total) * 100 : 0;
+              const pctText =
+                coverageMode === 'pref'
+                  ? `${Math.round(rawPct)}%`
+                  : `${formatCoveragePct(visited, total, 1)}%`;
+              const barPct = visited > 0 ? Math.max(2, Math.min(100, rawPct)) : 0;
+              const isComplete = total > 0 && visited >= total;
               return (
                 <div key={reg.id} className="region-progress-row">
                   <div className="region-progress-head">
                     <span className="region-name">{reg.label}</span>
                     <span className="region-fraction tabular">
-                      <strong>{reg.visitedCount}</strong> / {reg.totalCount}
-                      <span className="region-pct"> ({pct}%)</span>
+                      <strong>{visited.toLocaleString('ja-JP')}</strong> /{' '}
+                      {total.toLocaleString('ja-JP')}
+                      <span className="region-pct"> ({pctText})</span>
                     </span>
                   </div>
                   <div className="region-bar-track">
                     <div
-                      className={`region-bar-fill ${pct === 100 ? 'complete' : ''}`}
-                      style={{ width: `${pct}%` }}
+                      className={`region-bar-fill ${isComplete ? 'complete' : ''}`}
+                      style={{ width: `${barPct}%` }}
                     />
                   </div>
-                  {reg.visitedPrefectures.length > 0 && (
+                  {coverageMode === 'pref' && reg.visitedPrefectures.length > 0 && (
                     <div className="region-visited-names">
                       {reg.visitedPrefectures.join('・')}
                     </div>

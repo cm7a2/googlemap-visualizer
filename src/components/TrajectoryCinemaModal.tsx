@@ -423,7 +423,7 @@ export function TrajectoryCinemaModal({
         zoom: 5.2,
         pitch: OVERVIEW_PITCH,
         bearing: OVERVIEW_BEARING,
-        maxPitch: 60,
+        maxPitch: 68,
         attributionControl: false,
         canvasContextAttributes: {
           preserveDrawingBuffer: true,
@@ -745,7 +745,15 @@ export function TrajectoryCinemaModal({
   };
 
   const cycleRotationMode = () => {
-    setRotationMode((curr) => (curr === 'subtle' ? 'dynamic' : curr === 'dynamic' ? 'off' : 'subtle'));
+    setRotationMode((curr) =>
+      curr === 'subtle'
+        ? 'dynamic'
+        : curr === 'dynamic'
+          ? 'extreme'
+          : curr === 'extreme'
+            ? 'off'
+            : 'subtle'
+    );
   };
 
   const handleDismissExportedVideo = () => {
@@ -1375,7 +1383,7 @@ export function TrajectoryCinemaModal({
             id="cinema-rotation"
             type="button"
             className={`playback-speed-btn ${rotationMode !== 'off' ? 'active' : ''}`}
-            title={`${CAMERA_ROTATION_PRESETS[rotationMode].title}（クリックで切替: 回転:弱 → 回転:強 → 回転OFF）`}
+            title={`${CAMERA_ROTATION_PRESETS[rotationMode].title}（クリックで切替: 回転:弱 → 回転:強 → 回転:超強 → 回転OFF）`}
             aria-label={`カメラ回転設定: ${CAMERA_ROTATION_PRESETS[rotationMode].label}`}
             disabled={isExporting}
             style={{
@@ -1386,17 +1394,21 @@ export function TrajectoryCinemaModal({
               width: 'auto',
               whiteSpace: 'nowrap',
               borderColor:
-                rotationMode === 'dynamic'
-                  ? 'rgba(56, 189, 248, 0.82)'
-                  : rotationMode === 'subtle'
-                    ? 'rgba(45, 212, 191, 0.65)'
-                    : undefined,
+                rotationMode === 'extreme'
+                  ? 'rgba(251, 146, 60, 0.88)'
+                  : rotationMode === 'dynamic'
+                    ? 'rgba(56, 189, 248, 0.82)'
+                    : rotationMode === 'subtle'
+                      ? 'rgba(45, 212, 191, 0.65)'
+                      : undefined,
               color:
-                rotationMode === 'dynamic'
-                  ? '#7dd3fc'
-                  : rotationMode === 'subtle'
-                    ? '#5eead4'
-                    : undefined,
+                rotationMode === 'extreme'
+                  ? '#fdba74'
+                  : rotationMode === 'dynamic'
+                    ? '#7dd3fc'
+                    : rotationMode === 'subtle'
+                      ? '#5eead4'
+                      : undefined,
             }}
             onClick={cycleRotationMode}
           >

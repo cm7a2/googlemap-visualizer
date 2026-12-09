@@ -471,3 +471,28 @@ export function searchMunicipalities(
   partial.sort((a, b) => a.code.localeCompare(b.code));
   return [...exactPrefix, ...partial].slice(0, limit);
 }
+
+let prefMuniCountsCache: Record<string, number> | null = null;
+
+/**
+ * Returns the exact total number of domestic Japanese municipalities bundled in the index (1,751).
+ */
+export function getTotalDomesticMunicipalityCount(): number {
+  initMunicipalityIndex();
+  return indexedList?.length ?? 1751;
+}
+
+/**
+ * Returns the exact number of municipalities in each Japanese prefecture.
+ */
+export function getDomesticMunicipalityCountsByPrefecture(): Record<string, number> {
+  if (prefMuniCountsCache) return prefMuniCountsCache;
+  initMunicipalityIndex();
+  const counts: Record<string, number> = {};
+  for (const m of indexedList ?? []) {
+    counts[m.prefecture] = (counts[m.prefecture] ?? 0) + 1;
+  }
+  prefMuniCountsCache = counts;
+  return counts;
+}
+

@@ -763,7 +763,7 @@ export function SettingsView({
             <span>追従中のXY軸回転（開始・終了時は常に北向き）</span>
           </div>
           <div className="segmented" role="tablist" aria-label="カメラ回転の強度">
-            {(['off', 'subtle', 'dynamic'] as const).map((mode) => (
+            {(['off', 'subtle', 'dynamic', 'extreme'] as const).map((mode) => (
               <button
                 key={mode}
                 type="button"

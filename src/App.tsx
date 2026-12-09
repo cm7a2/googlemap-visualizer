@@ -103,7 +103,15 @@ function loadWorkOverride(): SavedLocationOverride[] | null {
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return null;
-    return parsed.filter(isValidLocationOverride);
+    const seen = new Set<string>();
+    const deduped: SavedLocationOverride[] = [];
+    for (const item of parsed) {
+      if (!isValidLocationOverride(item)) continue;
+      if (seen.has(item.areaLabel)) continue;
+      seen.add(item.areaLabel);
+      deduped.push(item);
+    }
+    return deduped;
   } catch {
     return null;
   }
@@ -317,7 +325,8 @@ export default function App() {
   const handleAddWorkBase = useCallback(
     (next: SavedLocationOverride) => {
       const base = workOverride ?? detectedWorkBases;
-      persistWorkOverride([...base, next]);
+      const filtered = base.filter((w) => w.areaLabel !== next.areaLabel);
+      persistWorkOverride([...filtered, next]);
     },
     [workOverride, detectedWorkBases, persistWorkOverride]
   );

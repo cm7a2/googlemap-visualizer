@@ -1,6 +1,6 @@
 import type { AnimatedOutingTrack } from './routeAnimation';
 
-export type CameraRotationMode = 'off' | 'subtle' | 'dynamic';
+export type CameraRotationMode = 'off' | 'subtle' | 'dynamic' | 'extreme';
 
 export interface CameraRotationPreset {
   id: CameraRotationMode;
@@ -35,6 +35,14 @@ export const CAMERA_ROTATION_PRESETS: Record<CameraRotationMode, CameraRotationP
     maxBearingDeg: 38,
     followPitch: 56,
     pitchBreathDeg: 5,
+  },
+  extreme: {
+    id: 'extreme',
+    label: '回転:超強',
+    title: '超ダイナミック回転（水平±72°・チルト64°）',
+    maxBearingDeg: 72,
+    followPitch: 62,
+    pitchBreathDeg: 4,
   },
 };
 
@@ -400,37 +408,71 @@ export function buildCinemaCameraPlan(
     maxFollowZoom,
     overview.zoom + Math.min(0.85, zoomHeadroom * 0.42)
   );
+  // Extra close-up zoom around overnight stay destinations so hotels/stay cities feel rich and intimate
+  const overnightStops = track.stops.filter((s) => s.isOvernight);
+  const overnightBoost = Math.max(1.5, Math.min(2.6, (12.4 - maxFollowZoom) * 0.72));
+  const overnightTargetZoom = Math.min(12.4, maxFollowZoom + overnightBoost);
+  const overnightSigmaP = track.isPeriodTrack ? 0.045 : 0.085;
 
   const overviewMx = lngToMercatorX(overview.lng);
   const overviewMy = latToMercatorY(overview.lat);
+  const overnightProx = new Array<number>(N);
 
   for (let i = 0; i < N; i++) {
     const p = i / (N - 1);
     const pt = sampleTrackPointFast(track, p);
     rawMx[i] = lngToMercatorX(pt.lng);
     rawMy[i] = latToMercatorY(pt.lat);
-    rawZoom[i] = pt.isFlight ? flightFollowZoom : maxFollowZoom;
+
+    let prox = 0;
+    for (const s of overnightStops) {
+      const d = (p - s.reachProgress) / overnightSigmaP;
+      if (Math.abs(d) < 3.0) {
+        const g = Math.exp(-0.5 * d * d);
+        if (g > prox) prox = g;
+      }
+    }
+    overnightProx[i] = prox;
+
+    const baseZoom = pt.isFlight ? flightFollowZoom : maxFollowZoom;
+    rawZoom[i] = baseZoom + (overnightTargetZoom - baseZoom) * prox;
   }
 
   const posSigma = track.isPeriodTrack ? 8.5 : 7.0;
   const smoothMx = gaussianSmoothSeries(rawMx, posSigma);
   const smoothMy = gaussianSmoothSeries(rawMy, posSigma);
+  // Tighter local center series used near overnight stops so close-up zoom centers squarely on the stay city
+  const tightMx = gaussianSmoothSeries(rawMx, 1.0);
+  const tightMy = gaussianSmoothSeries(rawMy, 1.0);
 
   const overviewPull = 0.03;
   const camMx = new Array<number>(N);
   const camMy = new Array<number>(N);
   for (let i = 0; i < N; i++) {
-    camMx[i] = smoothMx[i] * (1 - overviewPull) + overviewMx * overviewPull;
-    camMy[i] = smoothMy[i] * (1 - overviewPull) + overviewMy * overviewPull;
+    const prox = overnightProx[i];
+    const localBlend = Math.min(1, prox * 1.15);
+    const baseMx = smoothMx[i] * (1 - localBlend) + tightMx[i] * localBlend;
+    const baseMy = smoothMy[i] * (1 - localBlend) + tightMy[i] * localBlend;
+    const pull = overviewPull * (1 - prox);
+    camMx[i] = baseMx * (1 - pull) + overviewMx * pull;
+    camMy[i] = baseMy * (1 - pull) + overviewMy * pull;
   }
 
   // Dual-axis camera choreography along the route:
-  // - Horizontal bearing gently leans with travel direction + slow cinematic S-curve orbit
+  // - Horizontal bearing leans with travel direction + slow cinematic S-curve orbit
   // - Vertical pitch tilts deeper during follow for 3D depth, returning cleanly to overview on start/end
   const rawBearing = new Array<number>(N);
   const rawPitch = new Array<number>(N);
+  const isExtreme = rotationMode === 'extreme';
   const targetFollowPitch = Math.max(overview.pitch, rotPreset.followPitch);
-  const orbitCycles = track.isPeriodTrack ? 2.0 : 1.35;
+  const maxAllowedPitch = isExtreme ? 66 : 59;
+  const orbitCycles = isExtreme
+    ? track.isPeriodTrack
+      ? 2.6
+      : 1.75
+    : track.isPeriodTrack
+      ? 2.0
+      : 1.35;
 
   for (let i = 0; i < N; i++) {
     const p = i / (N - 1);
@@ -442,24 +484,34 @@ export function buildCinemaCameraPlan(
       const vLen = Math.hypot(vx, vy);
       const eastBias = vLen > 1e-6 ? vx / vLen : 0;
       const orbitSwing = Math.sin(p * Math.PI * orbitCycles);
-      const combined = eastBias * 0.55 + orbitSwing * 0.72;
-      rawBearing[i] = overview.bearing + rotPreset.maxBearingDeg * Math.tanh(combined * 1.15);
+      const combined = isExtreme
+        ? eastBias * 0.52 + orbitSwing * 0.92
+        : eastBias * 0.55 + orbitSwing * 0.72;
+      const gain = isExtreme ? 1.28 : 1.15;
+      rawBearing[i] = overview.bearing + rotPreset.maxBearingDeg * Math.tanh(combined * gain);
     } else {
       rawBearing[i] = overview.bearing;
     }
 
     const pitchWave = Math.sin(p * Math.PI) * rotPreset.pitchBreathDeg;
-    rawPitch[i] = Math.min(59, targetFollowPitch + pitchWave);
+    rawPitch[i] = Math.min(maxAllowedPitch, targetFollowPitch + pitchWave);
   }
 
   const smoothBearing =
-    rotPreset.maxBearingDeg > 0 ? gaussianSmoothSeries(rawBearing, 12) : rawBearing;
+    rotPreset.maxBearingDeg > 0
+      ? gaussianSmoothSeries(rawBearing, isExtreme ? 9 : 12)
+      : rawBearing;
   const smoothPitch = gaussianSmoothSeries(rawPitch, 10);
 
-  const lookAheadSteps = track.isPeriodTrack ? 5 : 6;
-  const lookBackSteps = 2;
+  const baseLookAhead = track.isPeriodTrack ? 5 : 6;
+  const baseLookBack = 2;
   const strictSafeZoom = new Array<number>(N);
   for (let i = 0; i < N; i++) {
+    const prox = overnightProx[i];
+    const lookAheadSteps =
+      prox > 0.5 ? 0 : Math.max(1, Math.round(baseLookAhead * (1 - 0.85 * prox)));
+    const lookBackSteps =
+      prox > 0.5 ? 0 : Math.max(0, Math.round(baseLookBack * (1 - 0.85 * prox)));
     const bRad = (smoothBearing[i] * Math.PI) / 180;
     const cosB = Math.cos(bRad);
     const sinB = Math.sin(bRad);
@@ -479,19 +531,21 @@ export function buildCinemaCameraPlan(
     strictSafeZoom[i] = Math.max(overview.zoom, Math.min(rawZoom[i], safeZ));
   }
 
-  const envRadius = 6;
+  const envRadius = 5;
   const preEnvelope = new Array<number>(N);
   for (let i = 0; i < N; i++) {
+    const prox = overnightProx[i];
+    const localRadius = prox > 0.5 ? 0 : Math.max(1, Math.round(envRadius * (1 - 0.8 * prox)));
     let minZ = strictSafeZoom[i];
-    const lo = Math.max(0, i - envRadius);
-    const hi = Math.min(N - 1, i + envRadius);
+    const lo = Math.max(0, i - localRadius);
+    const hi = Math.min(N - 1, i + localRadius);
     for (let j = lo; j <= hi; j++) {
       if (strictSafeZoom[j] < minZ) minZ = strictSafeZoom[j];
     }
     preEnvelope[i] = minZ;
   }
 
-  const smoothZoom = gaussianSmoothSeries(preEnvelope, 10);
+  const smoothZoom = gaussianSmoothSeries(preEnvelope, 5.5);
   const samples = new Array<{
     mx: number;
     my: number;
@@ -528,7 +582,7 @@ export function buildCinemaCameraPlan(
   };
 
   // Pre-compute M = 240 uniform timelineT samples (0..1) combining north-up opening overview,
-  // smooth rotating follow, north-up closing overview, and safe-frame zoom smoothing in timeline space
+  // smooth rotating follow, overnight stay close-up zoom, north-up closing overview, and safe-frame zoom smoothing
   const M = 240;
   const tMx = new Array<number>(M);
   const tMy = new Array<number>(M);
@@ -562,6 +616,15 @@ export function buildCinemaCameraPlan(
     }
     tFollowW[k] = followWeight;
 
+    let ovProx = 0;
+    for (const node of overnightGlowNodes) {
+      const d = (t - node.reachT) / Math.max(0.038, node.glowSigmaT * 1.5);
+      if (Math.abs(d) < 3.0) {
+        const g = Math.exp(-0.5 * d * d);
+        if (g > ovProx) ovProx = g;
+      }
+    }
+
     if (followWeight <= 0.0001) {
       tMx[k] = overviewMx;
       tMy[k] = overviewMy;
@@ -588,9 +651,15 @@ export function buildCinemaCameraPlan(
     const orbMx = s0.rawMx + (s1.rawMx - s0.rawMx) * f;
     const orbMy = s0.rawMy + (s1.rawMy - s0.rawMy) * f;
 
-    tMx[k] = overviewMx + (fMx - overviewMx) * followWeight;
-    tMy[k] = overviewMy + (fMy - overviewMy) * followWeight;
-    tDesiredZoom[k] = overview.zoom + (fZoom - overview.zoom) * followWeight;
+    // Pull center smoothly toward the overnight stay orb so close-up zoom frames the hotel city cleanly
+    const stayCenterPull = Math.min(1, ovProx * 0.92);
+    const cMx = fMx + (orbMx - fMx) * stayCenterPull;
+    const cMy = fMy + (orbMy - fMy) * stayCenterPull;
+    const boostedZoom = Math.max(fZoom, fZoom + (overnightTargetZoom - fZoom) * ovProx);
+
+    tMx[k] = overviewMx + (cMx - overviewMx) * followWeight;
+    tMy[k] = overviewMy + (cMy - overviewMy) * followWeight;
+    tDesiredZoom[k] = overview.zoom + (boostedZoom - overview.zoom) * followWeight;
     tRawPitch[k] = overview.pitch + (fPitch - overview.pitch) * followWeight;
     tRawBearing[k] = overview.bearing + (fBearing - overview.bearing) * followWeight;
     tOrbMx[k] = orbMx;
@@ -600,7 +669,7 @@ export function buildCinemaCameraPlan(
   // Smooth pitch & bearing in timelineT space so angular velocity stays gimbal-smooth even across fast transit hops,
   // while gently tapering back to exact overview angles at t <= 0.04 and t >= 0.96
   const smoothTimelinePitch = gaussianSmoothSeries(tRawPitch, 8);
-  const smoothTimelineBearing = gaussianSmoothSeries(tRawBearing, 10);
+  const smoothTimelineBearing = gaussianSmoothSeries(tRawBearing, isExtreme ? 7.5 : 10);
 
   for (let k = 0; k < M; k++) {
     const fw = tFollowW[k];
@@ -626,19 +695,17 @@ export function buildCinemaCameraPlan(
     tStrictSafeZoom[k] = Math.max(overview.zoom, Math.min(tDesiredZoom[k], safeZ));
   }
 
-  // Rolling minimum + Gaussian smooth in timelineT space so zoom stays silky smooth with zero pops
-  const tEnv = new Array<number>(M);
-  const tEnvRadius = 7;
-  for (let k = 0; k < M; k++) {
-    let minZ = tStrictSafeZoom[k];
-    const lo = Math.max(0, k - tEnvRadius);
-    const hi = Math.min(M - 1, k + tEnvRadius);
-    for (let j = lo; j <= hi; j++) {
-      if (tStrictSafeZoom[j] < minZ) minZ = tStrictSafeZoom[j];
-    }
-    tEnv[k] = minZ;
+  // Forward-backward slope-limited envelope + light Gaussian smooth in timelineT space:
+  // preserves full overnight close-up zoom peaks while strictly bounding zoom velocity and guaranteeing zero clipping!
+  const tEnv = tStrictSafeZoom.slice();
+  const maxStepSlope = 0.13;
+  for (let k = 1; k < M; k++) {
+    tEnv[k] = Math.min(tEnv[k], tEnv[k - 1] + maxStepSlope);
   }
-  const tSmoothZoom = gaussianSmoothSeries(tEnv, 7);
+  for (let k = M - 2; k >= 0; k--) {
+    tEnv[k] = Math.min(tEnv[k], tEnv[k + 1] + maxStepSlope);
+  }
+  const tSmoothZoom = gaussianSmoothSeries(tEnv, 2.2);
 
   const timelineSamples = new Array<{
     mx: number;

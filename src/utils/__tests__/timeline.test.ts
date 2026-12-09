@@ -1162,10 +1162,114 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(insights.weekdays.reduce((s, w) => s + w.count, 0)).toBe(analytics2025.trips.length);
     expect(insights.seasons.reduce((s, b) => s + b.count, 0)).toBe(analytics2025.trips.length);
 
-    // Frequent stay candidates for Settings picker
+    // Frequent stay candidates for Settings picker (deduplicated per municipality)
     const candidates = extractFrequentStayCandidates(parsed, 5);
     expect(candidates.length).toBeGreaterThanOrEqual(2);
     expect(candidates.some((c) => c.areaLabel.includes('世田谷区'))).toBe(true);
+    expect(new Set(candidates.map((c) => c.code)).size).toBe(candidates.length);
+
+    // Municipality coverage totals sum cleanly across all 7 regions to exact nationwide indexed count (1,742)
+    expect(insights.totalDomesticMunicipalities).toBe(1742);
+    expect(insights.visitedDomesticMunicipalityCount).toBe(4);
+    const regionMuniSum = insights.regions.reduce((s, r) => s + r.totalMunicipalityCount, 0);
+    expect(regionMuniSum).toBe(insights.totalDomesticMunicipalities);
+    const visitedRegionMuniSum = insights.regions.reduce((s, r) => s + r.visitedMunicipalityCount, 0);
+    expect(visitedRegionMuniSum).toBe(insights.visitedDomesticMunicipalityCount);
+  });
+
+  it('deduplicates multiple workplace buildings inside the same municipality and applies extreme rotation + overnight close-up zoom', () => {
+    // 1. Two separate offices inside 東京都 港区 (> 1km apart) collapse to ONE 東京都 港区 entry while still excluding both!
+    const minatoEntries: unknown[] = [
+      {
+        startTime: '2025-07-01T22:00:00+09:00',
+        endTime: '2025-07-02T07:00:00+09:00',
+        visit: { hierarchyLevel: '0', topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.5500,139.5000' } }, // 横浜市 (home)
+      },
+      // Office A in Minato-ku (Shinbashi/Toranomon)
+      {
+        startTime: '2025-07-02T09:00:00+09:00',
+        endTime: '2025-07-02T17:00:00+09:00',
+        visit: { hierarchyLevel: '0', topCandidate: { semanticType: 'WORK', placeLocation: 'geo:35.6662,139.7503' } },
+      },
+      // Office B in Minato-ku (Roppongi, ~2km away from Office A, still 港区!)
+      {
+        startTime: '2025-07-03T09:00:00+09:00',
+        endTime: '2025-07-03T17:00:00+09:00',
+        visit: { hierarchyLevel: '0', topCandidate: { semanticType: 'WORK', placeLocation: 'geo:35.6628,139.7314' } },
+      },
+      // Untaggged weekday stay right next to Office B -> must STILL be excluded via merged spots!
+      {
+        startTime: '2025-07-04T10:00:00+09:00',
+        endTime: '2025-07-04T15:00:00+09:00',
+        visit: { hierarchyLevel: '0', topCandidate: { placeLocation: 'geo:35.6630,139.7318' } },
+      },
+    ];
+    const workParsed = parseTimelineFiles([{ name: 'minato_work.json', data: minatoEntries }]);
+    const workHome = detectHomeBase(workParsed);
+    const workBases = detectWorkBases(workParsed, workHome);
+    const minatoBases = workBases.filter((w) => w.areaLabel === '東京都 港区');
+    expect(minatoBases).toHaveLength(1);
+    expect(minatoBases[0].spots?.length).toBeGreaterThanOrEqual(2);
+    // Both Office A and Office B (and untagged visit at Office B) are excluded from 10km+ outings
+    expect(detectAllTrips(workParsed, workHome, 10, {}, workBases)).toHaveLength(0);
+
+    // 2. Cinema camera extreme rotation (回転:超強) + overnight stay close-up zoom boost
+    const sample = buildSampleTimelineJson();
+    const parsed = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
+    const home = detectHomeBase(parsed);
+    const all50 = detectAllTrips(parsed, home, 50, {});
+    const trips2025 = all50.filter((t) => t.startDate.startsWith('2025'));
+    const yearTrack = buildPeriodOutingTrack(trips2025, home, '2025年のおでかけ軌跡')!;
+
+    const northOverview = { lng: 136.5, lat: 34.5, zoom: 4.5, pitch: 18, bearing: 0 };
+    const vw = 375;
+    const vh = 667;
+    const planDynamic = buildCinemaCameraPlan(yearTrack, northOverview, { width: vw, height: vh }, 'dynamic');
+    const planExtreme = buildCinemaCameraPlan(yearTrack, northOverview, { width: vw, height: vh }, 'extreme');
+
+    // Extreme starts and ends strictly north-up
+    expect(sampleCinemaCamera(planExtreme, 0).pose).toEqual(northOverview);
+    expect(sampleCinemaCamera(planExtreme, 1).pose).toEqual(northOverview);
+
+    let maxDynamicBearing = 0;
+    let maxExtremeBearing = 0;
+    let maxExtremePitch = 0;
+    for (let k = 0; k <= 100; k++) {
+      const dCam = sampleCinemaCamera(planDynamic, k / 100);
+      const eCam = sampleCinemaCamera(planExtreme, k / 100);
+      maxDynamicBearing = Math.max(maxDynamicBearing, Math.abs(dCam.pose.bearing));
+      maxExtremeBearing = Math.max(maxExtremeBearing, Math.abs(eCam.pose.bearing));
+      maxExtremePitch = Math.max(maxExtremePitch, eCam.pose.pitch);
+
+      // Head orb remains inside rotated viewport even at extreme bearing/pitch
+      const f = sampleCinemaFrame(yearTrack, eCam.routeProgress);
+      const worldPx = 512 * Math.pow(2, eCam.pose.zoom);
+      const dxPx = (lngToMercatorX(f.headPoint[0]) - lngToMercatorX(eCam.pose.lng)) * worldPx;
+      const dyPx = (latToMercatorY(f.headPoint[1]) - latToMercatorY(eCam.pose.lat)) * worldPx;
+      const rad = (-eCam.pose.bearing * Math.PI) / 180;
+      const rx = Math.abs(dxPx * Math.cos(rad) - dyPx * Math.sin(rad));
+      const ry = Math.abs(dxPx * Math.sin(rad) + dyPx * Math.cos(rad));
+      expect(rx).toBeLessThan(vw * 0.48);
+      expect(ry).toBeLessThan(vh * 0.46);
+    }
+
+    expect(maxExtremeBearing).toBeGreaterThan(maxDynamicBearing + 8);
+    expect(maxExtremeBearing).toBeLessThanOrEqual(73);
+    expect(maxExtremePitch).toBeGreaterThan(60);
+    expect(maxExtremePitch).toBeLessThanOrEqual(66.5);
+
+    // Overnight stay close-up zoom: zoom at overnight stop reachT is visibly closer than overview & general follow baseline
+    expect(planExtreme.overnightGlowNodes.length).toBeGreaterThanOrEqual(1);
+    const overnightZooms = planExtreme.overnightGlowNodes.map(
+      (n) => sampleCinemaCamera(planExtreme, n.reachT).pose.zoom
+    );
+    const maxOvernightZoom = Math.max(...overnightZooms);
+    const baseFollowMax = Math.min(
+      10.8,
+      northOverview.zoom + Math.max(0.45, Math.min(2.3, (10.4 - northOverview.zoom) * 0.52))
+    );
+    expect(maxOvernightZoom).toBeGreaterThan(baseFollowMax + 0.5);
   });
 });
+
 

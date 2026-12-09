@@ -21,7 +21,11 @@ import {
   type VisitRecord,
 } from '../types/timeline';
 import { haversineKm } from './geo';
-import { lookupMunicipality } from './municipalityLookup';
+import {
+  getDomesticMunicipalityCountsByPrefecture,
+  getTotalDomesticMunicipalityCount,
+  lookupMunicipality,
+} from './municipalityLookup';
 
 export interface HomeBaseInfo extends LatLng {
   areaLabel: string;
@@ -95,8 +99,11 @@ export function detectHomeBase(data: ParsedTimelineData): HomeBaseInfo | null {
 }
 
 export interface WorkBaseInfo extends LatLng {
+  code?: string;
   areaLabel: string;
   source: string;
+  /** Additional detected workplace coordinates within the same municipality (kept for precise exclusion) */
+  spots?: LatLng[];
 }
 
 function getLocalDayOfWeek(ymd: string): number {
@@ -104,23 +111,41 @@ function getLocalDayOfWeek(ymd: string): number {
 }
 
 /**
- * Infers workplace location(s) from explicit WORK labels AND weekday daytime stay patterns
- * (so offices without Google's WORK tag—and nearby weekday lunch/station visits—are still excluded).
+ * Infers workplace location(s) from explicit WORK labels AND weekday daytime stay patterns,
+ * deduplicated to 1 entry per municipality (e.g., 東京都 港区 appears at most once) while
+ * retaining individual building coordinates inside `spots` for accurate workday exclusion.
  */
 export function detectWorkBases(
   data: ParsedTimelineData,
   homeBase: HomeBaseInfo | null
 ): WorkBaseInfo[] {
   const results: WorkBaseInfo[] = [];
+  const byMuniCode = new Map<string, WorkBaseInfo>();
 
   const isNearHome = (pt: LatLng) => homeBase !== null && haversineKm(homeBase, pt) < 0.8;
-  const isDuplicate = (pt: LatLng) => results.some((w) => haversineKm(w, pt) < 0.8);
 
   const pushWork = (lat: number, lng: number, source: string) => {
     const pt = { lat, lng };
-    if (isNearHome(pt) || isDuplicate(pt)) return;
+    if (isNearHome(pt)) return;
     const area = lookupMunicipality(lat, lng);
-    results.push({ lat, lng, areaLabel: area.fullLabel, source });
+    const existing = byMuniCode.get(area.code);
+    if (existing) {
+      const existingSpots = existing.spots ?? [{ lat: existing.lat, lng: existing.lng }];
+      if (!existingSpots.some((s) => haversineKm(s, pt) < 0.5)) {
+        existing.spots = [...existingSpots, pt];
+      }
+      return;
+    }
+    const entry: WorkBaseInfo = {
+      code: area.code,
+      lat,
+      lng,
+      areaLabel: area.fullLabel,
+      source,
+      spots: [pt],
+    };
+    byMuniCode.set(area.code, entry);
+    results.push(entry);
   };
 
   // 1. Android userLocationProfile WORK
@@ -647,16 +672,18 @@ export function detectAllTrips(
 
   const includeWorkVisits = options?.includeWorkVisits === true;
   const resolvedWorkBases = includeWorkVisits ? [] : (workBases ?? detectWorkBases(data, homeBase));
-  const excludedSet =
-    !includeWorkVisits && excludedMuniCodes.length > 0 ? new Set(excludedMuniCodes) : null;
+  const resolvedWorkSpots: LatLng[] = resolvedWorkBases.flatMap((wb) =>
+    wb.spots && wb.spots.length > 0 ? wb.spots : [{ lat: wb.lat, lng: wb.lng }]
+  );
+  const excludedSet = excludedMuniCodes.length > 0 ? new Set(excludedMuniCodes) : null;
 
   // Track dates on which the user visited a workplace (to also filter nearby lunches/errands on workdays)
   const workVisitDates = new Set<string>();
-  if (resolvedWorkBases.length > 0) {
+  if (resolvedWorkSpots.length > 0) {
     for (const v of data.visits) {
       if (
         v.semanticType === 'work' ||
-        resolvedWorkBases.some((wb) => haversineKm(wb, v) <= 0.8)
+        resolvedWorkSpots.some((spot) => haversineKm(spot, v) <= 0.8)
       ) {
         workVisitDates.add(v.localDate);
       }
@@ -675,10 +702,10 @@ export function detectAllTrips(
     if (v.durationMin < MIN_STAY_DURATION_MIN) continue;
 
     // Exclude auto-detected workplace buildings (<= 0.8 km anytime) AND nearby workday lunches/stations (<= 2.2 km)
-    if (resolvedWorkBases.length > 0) {
+    if (resolvedWorkSpots.length > 0) {
       let isWorkRelated = false;
-      for (const wb of resolvedWorkBases) {
-        const distToWork = haversineKm(wb, v);
+      for (const spot of resolvedWorkSpots) {
+        const distToWork = haversineKm(spot, v);
         if (distToWork <= 0.8) {
           isWorkRelated = true;
           break;
@@ -1826,6 +1853,8 @@ export interface RegionalProgressItem {
   visitedCount: number;
   totalCount: number;
   visitedPrefectures: string[];
+  visitedMunicipalityCount: number;
+  totalMunicipalityCount: number;
 }
 
 export interface WeekdayOutingBucket {
@@ -1850,6 +1879,8 @@ export interface SummaryInsights {
   dayTripCount: number;
   avgTripDistanceKm: number;
   avgTripDays: number;
+  totalDomesticMunicipalities: number;
+  visitedDomesticMunicipalityCount: number;
   farthestTrip: DetectedTrip | null;
   longestDaysTrip: DetectedTrip | null;
   longestDistanceTrip: DetectedTrip | null;
@@ -1859,7 +1890,7 @@ export interface SummaryInsights {
 }
 
 /**
- * Computes rich travel insights (records, overnight ratio, regional prefecture coverage,
+ * Computes rich travel insights (records, overnight ratio, regional prefecture & municipality coverage,
  * departure day-of-week distribution, and seasonal breakdown) from the active outings.
  */
 export function computeSummaryInsights(
@@ -1883,12 +1914,26 @@ export function computeSummaryInsights(
     winter: { id: 'winter', label: '冬', monthsLabel: '12〜2月', count: 0, days: 0, distanceKm: 0 },
   };
 
+  const visitedDomesticMuniCodes = new Set<string>();
+  const visitedMuniCodesByPref = new Map<string, Set<string>>();
+
   for (const trip of scopedTrips) {
     const isOvernight = trip.nights > 0 || trip.municipalities.some((m) => m.isOvernight);
     if (isOvernight) overnightCount += 1;
     totalNights += trip.nights;
     totalTripDistanceKm += trip.totalMoveDistanceKm;
     totalTripDays += trip.days;
+
+    for (const m of trip.municipalities) {
+      if (!m.isDomestic) continue;
+      visitedDomesticMuniCodes.add(m.code);
+      let prefSet = visitedMuniCodesByPref.get(m.prefecture);
+      if (!prefSet) {
+        prefSet = new Set<string>();
+        visitedMuniCodesByPref.set(m.prefecture, prefSet);
+      }
+      prefSet.add(m.code);
+    }
 
     if (!farthestTrip || trip.maxDistanceFromHomeKm > farthestTrip.maxDistanceFromHomeKm) {
       farthestTrip = trip;
@@ -1926,15 +1971,26 @@ export function computeSummaryInsights(
     seasonMap[sId].distanceKm += trip.totalMoveDistanceKm;
   }
 
+  const totalDomesticMunicipalities = getTotalDomesticMunicipalityCount();
+  const muniCountsByPref = getDomesticMunicipalityCountsByPrefecture();
+
   const visitedSet = new Set(visitedDomesticPrefectures);
   const regions: RegionalProgressItem[] = JAPAN_REGIONS.map((region) => {
     const visitedPrefectures = region.prefectures.filter((p) => visitedSet.has(p));
+    let visitedMunicipalityCount = 0;
+    let totalMunicipalityCount = 0;
+    for (const p of region.prefectures) {
+      visitedMunicipalityCount += visitedMuniCodesByPref.get(p)?.size ?? 0;
+      totalMunicipalityCount += muniCountsByPref[p] ?? 0;
+    }
     return {
       id: region.id,
       label: region.label,
       visitedCount: visitedPrefectures.length,
       totalCount: region.prefectures.length,
       visitedPrefectures,
+      visitedMunicipalityCount,
+      totalMunicipalityCount,
     };
   });
 
@@ -1960,6 +2016,8 @@ export function computeSummaryInsights(
     dayTripCount: Math.max(0, count - overnightCount),
     avgTripDistanceKm: count > 0 ? totalTripDistanceKm / count : 0,
     avgTripDays: count > 0 ? totalTripDays / count : 0,
+    totalDomesticMunicipalities,
+    visitedDomesticMunicipalityCount: visitedDomesticMuniCodes.size,
     farthestTrip,
     longestDaysTrip,
     longestDistanceTrip,
@@ -1971,6 +2029,7 @@ export function computeSummaryInsights(
 
 export interface FrequentStayCandidate extends LatLng {
   id: string;
+  code: string;
   areaLabel: string;
   visitDays: number;
   totalDurationMin: number;
@@ -1979,29 +2038,36 @@ export interface FrequentStayCandidate extends LatLng {
 }
 
 /**
- * Extracts top frequent stay clusters from the user's timeline so they can pick their
- * real Home or Workplace location with a single click in the Settings tab.
+ * Extracts top frequent stay locations from the user's timeline (deduplicated to 1 entry per municipality)
+ * so they can pick their real Home or Workplace location cleanly in the Settings tab.
  */
 export function extractFrequentStayCandidates(
   data: ParsedTimelineData,
   limit = 10
 ): FrequentStayCandidate[] {
   const candidates: FrequentStayCandidate[] = [];
-  const isDuplicate = (pt: LatLng) => candidates.some((c) => haversineKm(c, pt) < 0.6);
+  const seenCodes = new Set<string>();
 
   // Include explicit frequentPlaces (HOME/WORK) first
   for (const fp of data.frequentPlaces) {
-    if (isDuplicate(fp)) continue;
     const area = lookupMunicipality(fp.lat, fp.lng);
+    if (seenCodes.has(area.code)) continue;
+    seenCodes.add(area.code);
     candidates.push({
-      id: `fp:${fp.lat.toFixed(4)},${fp.lng.toFixed(4)}`,
+      id: `fp:${area.code}`,
+      code: area.code,
       lat: fp.lat,
       lng: fp.lng,
       areaLabel: area.fullLabel,
       visitDays: 0,
       totalDurationMin: 0,
       weekdayRatio: 0,
-      hint: fp.semanticType === 'home' ? 'タイムライン登録（自宅）' : fp.semanticType === 'work' ? 'タイムライン登録（職場）' : 'タイムライン頻出地点',
+      hint:
+        fp.semanticType === 'home'
+          ? 'タイムライン登録（自宅）'
+          : fp.semanticType === 'work'
+            ? 'タイムライン登録（職場）'
+            : 'タイムライン頻出地点',
     });
   }
 
@@ -2012,13 +2078,15 @@ export function extractFrequentStayCandidates(
 
   for (const c of clusters) {
     if (candidates.length >= limit) break;
-    if (isDuplicate(c)) continue;
     const area = lookupMunicipality(c.lat, c.lng);
+    if (seenCodes.has(area.code)) continue;
+    seenCodes.add(area.code);
     const totalDays = c.allDates.size;
     const weekdayRatio = totalDays > 0 ? c.weekdayDates.size / totalDays : 0;
     const hours = Math.round(c.totalDurationMin / 60);
     candidates.push({
-      id: `cl:${c.lat.toFixed(4)},${c.lng.toFixed(4)}`,
+      id: `cl:${area.code}`,
+      code: area.code,
       lat: c.lat,
       lng: c.lng,
       areaLabel: area.fullLabel,
