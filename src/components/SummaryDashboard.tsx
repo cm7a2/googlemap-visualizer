@@ -4,13 +4,14 @@ import {
   Compass,
   Flag,
   Globe,
+  Map as MapIcon,
   MapPin,
   Navigation,
   Sparkles,
   TrendingUp,
   Trophy,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   TRANSPORT_META,
   type DetectedTrip,
@@ -25,6 +26,7 @@ import type {
   SummaryInsights,
 } from '../utils/analytics';
 import { formatDistanceKm, formatDurationMin } from '../utils/format';
+import { PrefectureMapModal } from './PrefectureMapModal';
 import { TimeSeriesChart } from './TimeSeriesChart';
 
 interface SummaryDashboardProps {
@@ -68,7 +70,7 @@ function formatCoveragePct(visited: number, total: number, decimals = 1): string
   const pct = (visited / total) * 100;
   if (decimals === 0) return String(Math.round(pct));
   return pct.toLocaleString('ja-JP', {
-    minimumFractionDigits: pct > 0 && pct < 10 ? 1 : 1,
+    minimumFractionDigits: 1,
     maximumFractionDigits: 1,
   });
 }
@@ -95,6 +97,7 @@ export function SummaryDashboard({
   const [coverageMode, setCoverageMode] = useState<'pref' | 'muni'>('pref');
   const [prefCoverageSort, setPrefCoverageSort] = useState<'rate' | 'jis'>('rate');
   const [prefCoverageAll, setPrefCoverageAll] = useState(false);
+  const [mapModalPref, setMapModalPref] = useState<string | null>(null);
 
   const showMonthlyRate = period.mode === 'all' || period.mode === 'year';
   const safeMonths = Math.max(1, periodMonthCount);
@@ -134,17 +137,39 @@ export function SummaryDashboard({
     .slice()
     .sort((a, b) => {
       if (prefCoverageSort === 'rate') {
-        return (
-          b.coveragePct - a.coveragePct ||
-          b.visitedCount - a.visitedCount
-        );
+        return b.coveragePct - a.coveragePct || b.visitedCount - a.visitedCount;
       }
       return 0;
     });
 
+  // Derived data for the currently open Prefecture Municipality Map modal
+  const activePrefModalData = useMemo(() => {
+    if (!mapModalPref) return null;
+    const progress = insights.prefectureMuniProgress.find((p) => p.prefecture === mapModalPref);
+    const visitedInPref = municipalities.filter(
+      (m) => m.isDomestic && m.prefecture === mapModalPref
+    );
+    const firstCodes = new Set<string>();
+    const group = firstTimeVisits.municipalityGroups.find(
+      (g) => g.isDomestic && g.prefecture === mapModalPref
+    );
+    if (group) {
+      for (const item of group.items) {
+        if (item.isFirstVisit) firstCodes.add(item.code);
+      }
+    }
+    return {
+      prefecture: mapModalPref,
+      visitedCount: progress?.visitedCount ?? visitedInPref.length,
+      totalCount: progress?.totalCount ?? 0,
+      visitedMunicipalities: visitedInPref,
+      firstVisitCodes: firstCodes,
+    };
+  }, [mapModalPref, insights.prefectureMuniProgress, municipalities, firstTimeVisits.municipalityGroups]);
+
   return (
     <div className="section-stack" role="tabpanel" aria-label="サマリ">
-      {/* 5 Equal-Status Top KPI Cards */}
+      {/* 1. 5 Equal-Status Top KPI Cards */}
       <section className="kpi-grid kpi-grid-5" aria-label="おでかけサマリー">
         <div className="kpi-card">
           <span className="kpi-label">移動距離</span>
@@ -229,7 +254,318 @@ export function SummaryDashboard({
         </div>
       </section>
 
-      {/* All Visited Prefectures & Municipalities Cards (First-time visits highlighted!) */}
+      {/* 2. Period Time-Series Chart (Immediate Trend & Period Drill-down) */}
+      {timeSeries.length > 0 && (
+        <section className="surface-card" aria-label="移動距離の推移">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">移動距離の推移</h2>
+              <p className="card-subtitle">
+                合計 {formatDistanceKm(totalTimeSeriesDistanceKm)} · バーをクリックして期間を絞り込めます
+              </p>
+            </div>
+          </div>
+          <TimeSeriesChart
+            buckets={timeSeries}
+            periodMode={period.mode}
+            onDrillDown={onDrillDownPeriod}
+          />
+        </section>
+      )}
+
+      {/* 3. Most Visited Ranking + Outing Highlights & Tendencies */}
+      <div className="summary-two-col">
+        {/* Most Visited Ranking Card */}
+        <section
+          id="card-visit-ranking"
+          className="surface-card"
+          aria-label="訪れた回数が多いランキング"
+        >
+          <div className="card-header">
+            <div>
+              <h2 className="card-title summary-card-heading">
+                <Trophy size={16} style={{ color: '#f59e0b' }} aria-hidden="true" />
+                よく訪れるおでかけ先ランキング
+              </h2>
+              <p className="card-subtitle">
+                おでかけ回数が多い上位エリア（タップでお出かけ先一覧へ）
+              </p>
+            </div>
+            <div className="segmented" role="tablist" aria-label="ランキング単位">
+              <button
+                id="ranking-mode-muni"
+                type="button"
+                role="tab"
+                aria-selected={rankingMode === 'muni'}
+                className={`segmented-btn ${rankingMode === 'muni' ? 'active' : ''}`}
+                style={{ padding: '4px 10px', minHeight: 28, fontSize: '0.75rem' }}
+                onClick={() => setRankingMode('muni')}
+              >
+                市区町村
+              </button>
+              <button
+                id="ranking-mode-pref"
+                type="button"
+                role="tab"
+                aria-selected={rankingMode === 'pref'}
+                className={`segmented-btn ${rankingMode === 'pref' ? 'active' : ''}`}
+                style={{ padding: '4px 10px', minHeight: 28, fontSize: '0.75rem' }}
+                onClick={() => setRankingMode('pref')}
+              >
+                都道府県
+              </button>
+            </div>
+          </div>
+
+          {rankingMode === 'muni' ? (
+            topMunicipalities.length === 0 ? (
+              <div className="summary-empty-note">ランキング対象のおでかけデータがありません。</div>
+            ) : (
+              <ol className="ranking-list">
+                {topMunicipalities.map((m, idx) => {
+                  const pct = Math.max(8, Math.round((m.outingCount / maxMuniCount) * 100));
+                  const rankClass =
+                    idx === 0 ? 'rank-1' : idx === 1 ? 'rank-2' : idx === 2 ? 'rank-3' : '';
+                  return (
+                    <li key={m.code} className="ranking-row">
+                      <button
+                        type="button"
+                        className="ranking-row-btn"
+                        onClick={() => onJumpToArea({ kind: 'muni', value: m.code })}
+                      >
+                        <span className={`ranking-badge tabular ${rankClass}`}>{idx + 1}</span>
+                        <div className="ranking-main">
+                          <div className="ranking-label-row">
+                            <span className="ranking-name">{m.fullLabel}</span>
+                            <span className="ranking-metric tabular">
+                              <strong>{m.outingCount}回</strong>
+                              <span className="ranking-sub">{formatDurationMin(m.durationMin)}</span>
+                            </span>
+                          </div>
+                          <div className="ranking-bar-track">
+                            <div className="ranking-bar-fill" style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            )
+          ) : topPrefectures.length === 0 ? (
+            <div className="summary-empty-note">ランキング対象のおでかけデータがありません。</div>
+          ) : (
+            <ol className="ranking-list">
+              {topPrefectures.map((p, idx) => {
+                const label = p.isDomestic ? p.prefecture : p.country;
+                const pct = Math.max(8, Math.round((p.outingCount / maxPrefCount) * 100));
+                const rankClass =
+                  idx === 0 ? 'rank-1' : idx === 1 ? 'rank-2' : idx === 2 ? 'rank-3' : '';
+                return (
+                  <li key={label} className="ranking-row">
+                    <button
+                      type="button"
+                      className="ranking-row-btn"
+                      onClick={() => onJumpToArea({ kind: 'pref', value: label })}
+                    >
+                      <span className={`ranking-badge tabular ${rankClass}`}>{idx + 1}</span>
+                      <div className="ranking-main">
+                        <div className="ranking-label-row">
+                          <span className="ranking-name">{label}</span>
+                          <span className="ranking-metric tabular">
+                            <strong>{p.outingCount}回</strong>
+                            <span className="ranking-sub">
+                              {p.municipalityCount}エリア · {formatDurationMin(p.durationMin)}
+                            </span>
+                          </span>
+                        </div>
+                        <div className="ranking-bar-track">
+                          <div className="ranking-bar-fill" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </section>
+
+        {/* Outing Records / Highlights Card */}
+        <section
+          id="card-outing-highlights"
+          className="surface-card"
+          aria-label="おでかけハイライト記録"
+        >
+          <div className="card-header">
+            <div>
+              <h2 className="card-title summary-card-heading">
+                <Award size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                おでかけハイライト・傾向
+              </h2>
+              <p className="card-subtitle">最遠・最長レコードと1回あたりの平均ペース</p>
+            </div>
+          </div>
+
+          {scopedTrips.length === 0 ? (
+            <div className="summary-empty-note">この期間のおでかけ記録はありません。</div>
+          ) : (
+            <div className="highlight-records-grid">
+              {insights.farthestTrip && (
+                <button
+                  type="button"
+                  className="highlight-record-tile clickable"
+                  onClick={() => onSelectTrip(insights.farthestTrip!)}
+                >
+                  <span className="highlight-record-kicker">
+                    <Compass size={13} aria-hidden="true" />
+                    最遠のおでかけ
+                  </span>
+                  <strong className="highlight-record-val tabular">
+                    約{' '}
+                    {Math.round(insights.farthestTrip.maxDistanceFromHomeKm).toLocaleString(
+                      'ja-JP'
+                    )}{' '}
+                    km
+                  </strong>
+                  <span className="highlight-record-sub">
+                    {insights.farthestTrip.title}（{insights.farthestTrip.startDate}）
+                  </span>
+                </button>
+              )}
+
+              {insights.longestDaysTrip && (
+                <button
+                  type="button"
+                  className="highlight-record-tile clickable"
+                  onClick={() => onSelectTrip(insights.longestDaysTrip!)}
+                >
+                  <span className="highlight-record-kicker">
+                    <Calendar size={13} aria-hidden="true" />
+                    最長のおでかけ
+                  </span>
+                  <strong className="highlight-record-val tabular">
+                    {insights.longestDaysTrip.nights > 0
+                      ? `${insights.longestDaysTrip.nights}泊${insights.longestDaysTrip.days}日`
+                      : `${insights.longestDaysTrip.days}日間`}
+                  </strong>
+                  <span className="highlight-record-sub">
+                    {insights.longestDaysTrip.title}（{insights.longestDaysTrip.startDate}）
+                  </span>
+                </button>
+              )}
+
+              {insights.longestDistanceTrip && (
+                <button
+                  type="button"
+                  className="highlight-record-tile clickable"
+                  onClick={() => onSelectTrip(insights.longestDistanceTrip!)}
+                >
+                  <span className="highlight-record-kicker">
+                    <Navigation size={13} aria-hidden="true" />
+                    1回の最長移動距離
+                  </span>
+                  <strong className="highlight-record-val tabular">
+                    {Math.round(insights.longestDistanceTrip.totalMoveDistanceKm).toLocaleString(
+                      'ja-JP'
+                    )}{' '}
+                    km
+                  </strong>
+                  <span className="highlight-record-sub">
+                    {insights.longestDistanceTrip.title}（{insights.longestDistanceTrip.startDate}）
+                  </span>
+                </button>
+              )}
+
+              <div className="highlight-record-tile">
+                <span className="highlight-record-kicker">
+                  <TrendingUp size={13} aria-hidden="true" />
+                  1回あたりの平均・宿泊率
+                </span>
+                <strong className="highlight-record-val tabular">
+                  {Math.round(insights.avgTripDistanceKm).toLocaleString('ja-JP')} km / 回
+                </strong>
+                <span className="highlight-record-sub tabular">
+                  平均 {formatAvgOneDecimal(insights.avgTripDays)}日 · 宿泊率 {overnightPct}
+                  %（計{insights.totalNights}泊）
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Departure Day-of-Week Distribution */}
+          {scopedTrips.length > 0 && (
+            <div className="summary-subblock">
+              <div className="summary-subblock-head">
+                <span>出発曜日別の傾向</span>
+                <span className="summary-subblock-meta tabular">
+                  土日発{' '}
+                  {insights.weekdays
+                    .filter((w) => w.isWeekend)
+                    .reduce((s, w) => s + w.count, 0)}
+                  回 / 平日発{' '}
+                  {insights.weekdays
+                    .filter((w) => !w.isWeekend)
+                    .reduce((s, w) => s + w.count, 0)}
+                  回
+                </span>
+              </div>
+              <div className="weekday-bars">
+                {insights.weekdays.map((w) => {
+                  const hPct =
+                    w.count > 0 ? Math.max(14, Math.round((w.count / maxWeekdayCount) * 100)) : 4;
+                  return (
+                    <div key={w.label} className="weekday-bar-col">
+                      <span className="weekday-bar-count tabular">{w.count}</span>
+                      <div className="weekday-bar-track">
+                        <div
+                          className={`weekday-bar-fill ${w.isWeekend ? 'weekend' : ''}`}
+                          style={{ height: `${hPct}%` }}
+                        />
+                      </div>
+                      <span className={`weekday-bar-label ${w.isWeekend ? 'weekend' : ''}`}>
+                        {w.label}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Seasonal breakdown in Year / All views */}
+          {scopedTrips.length > 0 && period.mode !== 'month' && (
+            <div className="summary-subblock">
+              <div className="summary-subblock-head">
+                <span>季節別のおでかけ</span>
+              </div>
+              <div className="season-grid">
+                {insights.seasons.map((s) => {
+                  const pct =
+                    s.count > 0 ? Math.max(10, Math.round((s.count / maxSeasonCount) * 100)) : 0;
+                  return (
+                    <div key={s.id} className={`season-tile season-${s.id}`}>
+                      <div className="season-tile-head">
+                        <strong>{s.label}</strong>
+                        <span className="season-months">{s.monthsLabel}</span>
+                      </div>
+                      <div className="season-tile-count tabular">
+                        <span>{s.count}回</span>
+                        <span className="season-tile-days">{s.days}日</span>
+                      </div>
+                      <div className="season-bar-track">
+                        <div className="season-bar-fill" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* 4. All Visited Prefectures & Municipalities (First-Time Visits Highlighted) */}
       <div className="summary-two-col">
         {/* All Visited Prefectures with First-Time Highlight */}
         <section
@@ -322,7 +658,16 @@ export function SummaryDashboard({
                     <button
                       type="button"
                       className="first-visit-pref-label"
-                      onClick={() => onJumpToArea({ kind: 'pref', value: group.prefecture })}
+                      onClick={() =>
+                        group.isDomestic
+                          ? setMapModalPref(group.prefecture)
+                          : onJumpToArea({ kind: 'pref', value: group.prefecture })
+                      }
+                      title={
+                        group.isDomestic
+                          ? `${group.prefecture}の訪問済み市区町村マップを開く`
+                          : `${group.prefecture}のおでかけ一覧を見る`
+                      }
                     >
                       {!group.isDomestic && <Globe size={12} aria-hidden="true" />}
                       <span>{group.prefecture}</span>
@@ -330,6 +675,11 @@ export function SummaryDashboard({
                       {period.mode !== 'all' && group.firstTimeCount > 0 && (
                         <span className="first-visit-pref-first-badge tabular">
                           初 {group.firstTimeCount}
+                        </span>
+                      )}
+                      {group.isDomestic && (
+                        <span className="pref-coverage-map-hint" aria-hidden="true">
+                          <MapIcon size={12} />
                         </span>
                       )}
                     </button>
@@ -365,289 +715,7 @@ export function SummaryDashboard({
         </section>
       </div>
 
-      {/* Ranking Card + Highlights Card */}
-      <div className="summary-two-col">
-        {/* Most Visited Ranking Card */}
-        <section
-          id="card-visit-ranking"
-          className="surface-card"
-          aria-label="訪れた回数が多いランキング"
-        >
-          <div className="card-header">
-            <div>
-              <h2 className="card-title summary-card-heading">
-                <Trophy size={16} style={{ color: '#f59e0b' }} aria-hidden="true" />
-                よく訪れるおでかけ先ランキング
-              </h2>
-              <p className="card-subtitle">
-                おでかけ回数が多い上位エリア（タップでお出かけ先一覧へ）
-              </p>
-            </div>
-            <div className="segmented" role="tablist" aria-label="ランキング単位">
-              <button
-                id="ranking-mode-muni"
-                type="button"
-                role="tab"
-                aria-selected={rankingMode === 'muni'}
-                className={`segmented-btn ${rankingMode === 'muni' ? 'active' : ''}`}
-                style={{ padding: '4px 10px', minHeight: 28, fontSize: '0.75rem' }}
-                onClick={() => setRankingMode('muni')}
-              >
-                市区町村
-              </button>
-              <button
-                id="ranking-mode-pref"
-                type="button"
-                role="tab"
-                aria-selected={rankingMode === 'pref'}
-                className={`segmented-btn ${rankingMode === 'pref' ? 'active' : ''}`}
-                style={{ padding: '4px 10px', minHeight: 28, fontSize: '0.75rem' }}
-                onClick={() => setRankingMode('pref')}
-              >
-                都道府県
-              </button>
-            </div>
-          </div>
-
-          {rankingMode === 'muni' ? (
-            topMunicipalities.length === 0 ? (
-              <div className="summary-empty-note">ランキング対象のおでかけデータがありません。</div>
-            ) : (
-              <ol className="ranking-list">
-                {topMunicipalities.map((m, idx) => {
-                  const pct = Math.max(8, Math.round((m.outingCount / maxMuniCount) * 100));
-                  const rankClass = idx === 0 ? 'rank-1' : idx === 1 ? 'rank-2' : idx === 2 ? 'rank-3' : '';
-                  return (
-                    <li key={m.code} className="ranking-row">
-                      <button
-                        type="button"
-                        className="ranking-row-btn"
-                        onClick={() => onJumpToArea({ kind: 'muni', value: m.code })}
-                      >
-                        <span className={`ranking-badge tabular ${rankClass}`}>{idx + 1}</span>
-                        <div className="ranking-main">
-                          <div className="ranking-label-row">
-                            <span className="ranking-name">{m.fullLabel}</span>
-                            <span className="ranking-metric tabular">
-                              <strong>{m.outingCount}回</strong>
-                              <span className="ranking-sub">{formatDurationMin(m.durationMin)}</span>
-                            </span>
-                          </div>
-                          <div className="ranking-bar-track">
-                            <div className="ranking-bar-fill" style={{ width: `${pct}%` }} />
-                          </div>
-                        </div>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ol>
-            )
-          ) : topPrefectures.length === 0 ? (
-            <div className="summary-empty-note">ランキング対象のおでかけデータがありません。</div>
-          ) : (
-            <ol className="ranking-list">
-              {topPrefectures.map((p, idx) => {
-                const label = p.isDomestic ? p.prefecture : p.country;
-                const pct = Math.max(8, Math.round((p.outingCount / maxPrefCount) * 100));
-                const rankClass = idx === 0 ? 'rank-1' : idx === 1 ? 'rank-2' : idx === 2 ? 'rank-3' : '';
-                return (
-                  <li key={label} className="ranking-row">
-                    <button
-                      type="button"
-                      className="ranking-row-btn"
-                      onClick={() => onJumpToArea({ kind: 'pref', value: label })}
-                    >
-                      <span className={`ranking-badge tabular ${rankClass}`}>{idx + 1}</span>
-                      <div className="ranking-main">
-                        <div className="ranking-label-row">
-                          <span className="ranking-name">{label}</span>
-                          <span className="ranking-metric tabular">
-                            <strong>{p.outingCount}回</strong>
-                            <span className="ranking-sub">
-                              {p.municipalityCount}エリア · {formatDurationMin(p.durationMin)}
-                            </span>
-                          </span>
-                        </div>
-                        <div className="ranking-bar-track">
-                          <div className="ranking-bar-fill" style={{ width: `${pct}%` }} />
-                        </div>
-                      </div>
-                    </button>
-                  </li>
-                );
-              })}
-            </ol>
-          )}
-        </section>
-
-        {/* Outing Records / Highlights Card */}
-        <section
-          id="card-outing-highlights"
-          className="surface-card"
-          aria-label="おでかけハイライト記録"
-        >
-          <div className="card-header">
-            <div>
-              <h2 className="card-title summary-card-heading">
-                <Award size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                おでかけハイライト・傾向
-              </h2>
-              <p className="card-subtitle">
-                最遠・最長レコードと1回あたりの平均ペース
-              </p>
-            </div>
-          </div>
-
-          {scopedTrips.length === 0 ? (
-            <div className="summary-empty-note">この期間のおでかけ記録はありません。</div>
-          ) : (
-            <div className="highlight-records-grid">
-              {insights.farthestTrip && (
-                <button
-                  type="button"
-                  className="highlight-record-tile clickable"
-                  onClick={() => onSelectTrip(insights.farthestTrip!)}
-                >
-                  <span className="highlight-record-kicker">
-                    <Compass size={13} aria-hidden="true" />
-                    最遠のおでかけ
-                  </span>
-                  <strong className="highlight-record-val tabular">
-                    約 {Math.round(insights.farthestTrip.maxDistanceFromHomeKm).toLocaleString('ja-JP')} km
-                  </strong>
-                  <span className="highlight-record-sub">
-                    {insights.farthestTrip.title}（{insights.farthestTrip.startDate}）
-                  </span>
-                </button>
-              )}
-
-              {insights.longestDaysTrip && (
-                <button
-                  type="button"
-                  className="highlight-record-tile clickable"
-                  onClick={() => onSelectTrip(insights.longestDaysTrip!)}
-                >
-                  <span className="highlight-record-kicker">
-                    <Calendar size={13} aria-hidden="true" />
-                    最長のおでかけ
-                  </span>
-                  <strong className="highlight-record-val tabular">
-                    {insights.longestDaysTrip.nights > 0
-                      ? `${insights.longestDaysTrip.nights}泊${insights.longestDaysTrip.days}日`
-                      : `${insights.longestDaysTrip.days}日間`}
-                  </strong>
-                  <span className="highlight-record-sub">
-                    {insights.longestDaysTrip.title}（{insights.longestDaysTrip.startDate}）
-                  </span>
-                </button>
-              )}
-
-              {insights.longestDistanceTrip && (
-                <button
-                  type="button"
-                  className="highlight-record-tile clickable"
-                  onClick={() => onSelectTrip(insights.longestDistanceTrip!)}
-                >
-                  <span className="highlight-record-kicker">
-                    <Navigation size={13} aria-hidden="true" />
-                    1回の最長移動距離
-                  </span>
-                  <strong className="highlight-record-val tabular">
-                    {Math.round(insights.longestDistanceTrip.totalMoveDistanceKm).toLocaleString('ja-JP')} km
-                  </strong>
-                  <span className="highlight-record-sub">
-                    {insights.longestDistanceTrip.title}（{insights.longestDistanceTrip.startDate}）
-                  </span>
-                </button>
-              )}
-
-              <div className="highlight-record-tile">
-                <span className="highlight-record-kicker">
-                  <TrendingUp size={13} aria-hidden="true" />
-                  1回あたりの平均・宿泊率
-                </span>
-                <strong className="highlight-record-val tabular">
-                  {Math.round(insights.avgTripDistanceKm).toLocaleString('ja-JP')} km / 回
-                </strong>
-                <span className="highlight-record-sub tabular">
-                  平均 {formatAvgOneDecimal(insights.avgTripDays)}日 · 宿泊率 {overnightPct}%（計{insights.totalNights}泊）
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* Departure Day-of-Week Distribution */}
-          {scopedTrips.length > 0 && (
-            <div className="summary-subblock">
-              <div className="summary-subblock-head">
-                <span>出発曜日別の傾向</span>
-                <span className="summary-subblock-meta tabular">
-                  土日発{' '}
-                  {insights.weekdays
-                    .filter((w) => w.isWeekend)
-                    .reduce((s, w) => s + w.count, 0)}
-                  回 / 平日発{' '}
-                  {insights.weekdays
-                    .filter((w) => !w.isWeekend)
-                    .reduce((s, w) => s + w.count, 0)}
-                  回
-                </span>
-              </div>
-              <div className="weekday-bars">
-                {insights.weekdays.map((w) => {
-                  const hPct = w.count > 0 ? Math.max(14, Math.round((w.count / maxWeekdayCount) * 100)) : 4;
-                  return (
-                    <div key={w.label} className="weekday-bar-col">
-                      <span className="weekday-bar-count tabular">{w.count}</span>
-                      <div className="weekday-bar-track">
-                        <div
-                          className={`weekday-bar-fill ${w.isWeekend ? 'weekend' : ''}`}
-                          style={{ height: `${hPct}%` }}
-                        />
-                      </div>
-                      <span className={`weekday-bar-label ${w.isWeekend ? 'weekend' : ''}`}>
-                        {w.label}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Seasonal breakdown in Year / All views */}
-          {scopedTrips.length > 0 && period.mode !== 'month' && (
-            <div className="summary-subblock">
-              <div className="summary-subblock-head">
-                <span>季節別のおでかけ</span>
-              </div>
-              <div className="season-grid">
-                {insights.seasons.map((s) => {
-                  const pct = s.count > 0 ? Math.max(10, Math.round((s.count / maxSeasonCount) * 100)) : 0;
-                  return (
-                    <div key={s.id} className={`season-tile season-${s.id}`}>
-                      <div className="season-tile-head">
-                        <strong>{s.label}</strong>
-                        <span className="season-months">{s.monthsLabel}</span>
-                      </div>
-                      <div className="season-tile-count tabular">
-                        <span>{s.count}回</span>
-                        <span className="season-tile-days">{s.days}日</span>
-                      </div>
-                      <div className="season-bar-track">
-                        <div className="season-bar-fill" style={{ width: `${pct}%` }} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </section>
-      </div>
-
-      {/* Regional 47-Prefecture Progress + Transport Breakdown */}
+      {/* 5. Regional Coverage + Per-Prefecture Municipality Coverage (Interactive Map Popup) */}
       <div className="summary-two-col">
         {/* Regional Coverage Card (Prefectures & Municipalities) */}
         <section
@@ -733,190 +801,191 @@ export function SummaryDashboard({
           </div>
         </section>
 
-        {/* Transport Mode Breakdown Card */}
+        {/* Per-Prefecture Municipality Coverage Card (Tap to open SVG Map Popup) */}
         <section
-          id="card-transport-breakdown"
+          id="card-prefecture-muni-coverage"
           className="surface-card"
-          aria-label="移動手段の内訳"
+          aria-label="都道府県別の市区町村制覇状況"
         >
           <div className="card-header">
             <div>
               <h2 className="card-title summary-card-heading">
-                <Navigation size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                移動手段の内訳
+                <MapIcon size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                都道府県別 市区町村制覇状況
               </h2>
-              <p className="card-subtitle">
-                タイムラインに記録された移動距離・時間の構成比
+              <p className="card-subtitle tabular">
+                各都道府県内の市区町村制覇率（タップで地図を表示）
               </p>
+            </div>
+            <div className="pref-coverage-controls">
+              <div className="segmented" role="tablist" aria-label="表示範囲">
+                <button
+                  id="pref-coverage-visited"
+                  type="button"
+                  role="tab"
+                  aria-selected={!prefCoverageAll}
+                  className={`segmented-btn ${!prefCoverageAll ? 'active' : ''}`}
+                  style={{ padding: '4px 9px', minHeight: 28, fontSize: '0.74rem' }}
+                  onClick={() => setPrefCoverageAll(false)}
+                >
+                  訪問済み ({prefectures.length})
+                </button>
+                <button
+                  id="pref-coverage-all"
+                  type="button"
+                  role="tab"
+                  aria-selected={prefCoverageAll}
+                  className={`segmented-btn ${prefCoverageAll ? 'active' : ''}`}
+                  style={{ padding: '4px 9px', minHeight: 28, fontSize: '0.74rem' }}
+                  onClick={() => setPrefCoverageAll(true)}
+                >
+                  全47都道府県
+                </button>
+              </div>
+              <div className="segmented" role="tablist" aria-label="並び順">
+                <button
+                  id="pref-coverage-sort-rate"
+                  type="button"
+                  role="tab"
+                  aria-selected={prefCoverageSort === 'rate'}
+                  className={`segmented-btn ${prefCoverageSort === 'rate' ? 'active' : ''}`}
+                  style={{ padding: '4px 9px', minHeight: 28, fontSize: '0.74rem' }}
+                  onClick={() => setPrefCoverageSort('rate')}
+                >
+                  制覇率順
+                </button>
+                <button
+                  id="pref-coverage-sort-jis"
+                  type="button"
+                  role="tab"
+                  aria-selected={prefCoverageSort === 'jis'}
+                  className={`segmented-btn ${prefCoverageSort === 'jis' ? 'active' : ''}`}
+                  style={{ padding: '4px 9px', minHeight: 28, fontSize: '0.74rem' }}
+                  onClick={() => setPrefCoverageSort('jis')}
+                >
+                  北→南順
+                </button>
+              </div>
             </div>
           </div>
 
-          {visibleTransports.length === 0 ? (
-            <div className="summary-empty-note">移動手段の記録がありません。</div>
+          {displayedPrefCoverage.length === 0 ? (
+            <div className="summary-empty-note">この期間に訪れた国内の都道府県はありません。</div>
           ) : (
-            <>
-              <div className="transport-stacked-bar" aria-hidden="true">
-                {visibleTransports.map((t) => (
-                  <div
-                    key={t.mode}
-                    style={{
-                      width: `${Math.max(2, t.distanceShare * 100)}%`,
-                      background: TRANSPORT_META[t.mode].color,
-                    }}
-                    title={`${t.label}: ${formatDistanceKm(t.distanceKm)}`}
-                  />
-                ))}
-              </div>
-              <div className="transport-breakdown-list">
-                {visibleTransports.map((t) => {
-                  const sharePct = Math.round(t.distanceShare * 100);
-                  return (
-                    <div key={t.mode} className="transport-breakdown-row">
-                      <div className="transport-mode-name">
-                        <span
-                          className="transport-dot"
-                          style={{ background: TRANSPORT_META[t.mode].color }}
-                          aria-hidden="true"
-                        />
-                        <span>{t.label}</span>
-                      </div>
-                      <div className="transport-mode-metrics tabular">
-                        <strong>{formatDistanceKm(t.distanceKm)}</strong>
-                        <span className="transport-mode-share">{sharePct}%</span>
-                        <span className="transport-mode-time">
-                          {formatDurationMin(t.durationMin)}
+            <div className="pref-muni-coverage-grid">
+              {displayedPrefCoverage.map((item) => {
+                const pctText = `${formatCoveragePct(item.visitedCount, item.totalCount, 1)}%`;
+                const barPct =
+                  item.visitedCount > 0 ? Math.max(2, Math.min(100, item.coveragePct)) : 0;
+                const isComplete = item.totalCount > 0 && item.visitedCount >= item.totalCount;
+                return (
+                  <button
+                    key={item.prefecture}
+                    type="button"
+                    className={`pref-coverage-row-btn ${item.visitedCount === 0 ? 'unvisited' : ''}`}
+                    title={`${item.prefecture}の訪問済み市区町村マップを開く`}
+                    onClick={() => setMapModalPref(item.prefecture)}
+                  >
+                    <div className="region-progress-head">
+                      <span className="region-name">{item.prefecture}</span>
+                      <span className="pref-coverage-row-head-right">
+                        <span className="region-fraction tabular">
+                          <strong>{item.visitedCount}</strong> / {item.totalCount}
+                          <span className="region-pct"> ({pctText})</span>
                         </span>
-                      </div>
+                        <span className="pref-coverage-map-hint" aria-hidden="true">
+                          <MapIcon size={13} />
+                        </span>
+                      </span>
                     </div>
-                  );
-                })}
-              </div>
-            </>
+                    <div className="region-bar-track">
+                      <div
+                        className={`region-bar-fill ${isComplete ? 'complete' : ''}`}
+                        style={{ width: `${barPct}%` }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           )}
         </section>
       </div>
 
-      {/* Per-Prefecture Municipality Coverage Card */}
+      {/* 6. Transport Mode Breakdown (Full Width Footer Card) */}
       <section
-        id="card-prefecture-muni-coverage"
+        id="card-transport-breakdown"
         className="surface-card"
-        aria-label="都道府県別の市区町村制覇状況"
+        aria-label="移動手段の内訳"
       >
         <div className="card-header">
           <div>
             <h2 className="card-title summary-card-heading">
-              <MapPin size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
-              都道府県別 市区町村制覇状況
+              <Navigation size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+              移動手段の内訳
             </h2>
-            <p className="card-subtitle tabular">
-              各都道府県内の市区町村制覇率（タップでお出かけ先一覧へ）
-            </p>
-          </div>
-          <div className="pref-coverage-controls">
-            <div className="segmented" role="tablist" aria-label="表示範囲">
-              <button
-                id="pref-coverage-visited"
-                type="button"
-                role="tab"
-                aria-selected={!prefCoverageAll}
-                className={`segmented-btn ${!prefCoverageAll ? 'active' : ''}`}
-                style={{ padding: '4px 9px', minHeight: 28, fontSize: '0.74rem' }}
-                onClick={() => setPrefCoverageAll(false)}
-              >
-                訪問済み ({prefectures.length})
-              </button>
-              <button
-                id="pref-coverage-all"
-                type="button"
-                role="tab"
-                aria-selected={prefCoverageAll}
-                className={`segmented-btn ${prefCoverageAll ? 'active' : ''}`}
-                style={{ padding: '4px 9px', minHeight: 28, fontSize: '0.74rem' }}
-                onClick={() => setPrefCoverageAll(true)}
-              >
-                全47都道府県
-              </button>
-            </div>
-            <div className="segmented" role="tablist" aria-label="並び順">
-              <button
-                id="pref-coverage-sort-rate"
-                type="button"
-                role="tab"
-                aria-selected={prefCoverageSort === 'rate'}
-                className={`segmented-btn ${prefCoverageSort === 'rate' ? 'active' : ''}`}
-                style={{ padding: '4px 9px', minHeight: 28, fontSize: '0.74rem' }}
-                onClick={() => setPrefCoverageSort('rate')}
-              >
-                制覇率順
-              </button>
-              <button
-                id="pref-coverage-sort-jis"
-                type="button"
-                role="tab"
-                aria-selected={prefCoverageSort === 'jis'}
-                className={`segmented-btn ${prefCoverageSort === 'jis' ? 'active' : ''}`}
-                style={{ padding: '4px 9px', minHeight: 28, fontSize: '0.74rem' }}
-                onClick={() => setPrefCoverageSort('jis')}
-              >
-                北→南順
-              </button>
-            </div>
+            <p className="card-subtitle">タイムラインに記録された移動距離・時間の構成比</p>
           </div>
         </div>
 
-        {displayedPrefCoverage.length === 0 ? (
-          <div className="summary-empty-note">この期間に訪れた国内の都道府県はありません。</div>
+        {visibleTransports.length === 0 ? (
+          <div className="summary-empty-note">移動手段の記録がありません。</div>
         ) : (
-          <div className="pref-muni-coverage-grid">
-            {displayedPrefCoverage.map((item) => {
-              const pctText = `${formatCoveragePct(item.visitedCount, item.totalCount, 1)}%`;
-              const barPct =
-                item.visitedCount > 0 ? Math.max(2, Math.min(100, item.coveragePct)) : 0;
-              const isComplete = item.totalCount > 0 && item.visitedCount >= item.totalCount;
-              return (
-                <button
-                  key={item.prefecture}
-                  type="button"
-                  className={`pref-coverage-row-btn ${item.visitedCount === 0 ? 'unvisited' : ''}`}
-                  onClick={() => onJumpToArea({ kind: 'pref', value: item.prefecture })}
-                >
-                  <div className="region-progress-head">
-                    <span className="region-name">{item.prefecture}</span>
-                    <span className="region-fraction tabular">
-                      <strong>{item.visitedCount}</strong> / {item.totalCount}
-                      <span className="region-pct"> ({pctText})</span>
-                    </span>
+          <>
+            <div className="transport-stacked-bar" aria-hidden="true">
+              {visibleTransports.map((t) => (
+                <div
+                  key={t.mode}
+                  style={{
+                    width: `${Math.max(2, t.distanceShare * 100)}%`,
+                    background: TRANSPORT_META[t.mode].color,
+                  }}
+                  title={`${t.label}: ${formatDistanceKm(t.distanceKm)}`}
+                />
+              ))}
+            </div>
+            <div className="transport-breakdown-list">
+              {visibleTransports.map((t) => {
+                const sharePct = Math.round(t.distanceShare * 100);
+                return (
+                  <div key={t.mode} className="transport-breakdown-row">
+                    <div className="transport-mode-name">
+                      <span
+                        className="transport-dot"
+                        style={{ background: TRANSPORT_META[t.mode].color }}
+                        aria-hidden="true"
+                      />
+                      <span>{t.label}</span>
+                    </div>
+                    <div className="transport-mode-metrics tabular">
+                      <strong>{formatDistanceKm(t.distanceKm)}</strong>
+                      <span className="transport-mode-share">{sharePct}%</span>
+                      <span className="transport-mode-time">
+                        {formatDurationMin(t.durationMin)}
+                      </span>
+                    </div>
                   </div>
-                  <div className="region-bar-track">
-                    <div
-                      className={`region-bar-fill ${isComplete ? 'complete' : ''}`}
-                      style={{ width: `${barPct}%` }}
-                    />
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </section>
 
-      {/* Period Time-Series Chart */}
-      {timeSeries.length > 0 && (
-        <section className="surface-card" aria-label="移動距離の推移">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">移動距離の推移</h2>
-              <p className="card-subtitle">
-                合計 {formatDistanceKm(totalTimeSeriesDistanceKm)} · バーをクリックして期間を絞り込めます
-              </p>
-            </div>
-          </div>
-          <TimeSeriesChart
-            buckets={timeSeries}
-            periodMode={period.mode}
-            onDrillDown={onDrillDownPeriod}
-          />
-        </section>
+      {/* Interactive Prefecture Municipality Choropleth Popup */}
+      {activePrefModalData && (
+        <PrefectureMapModal
+          prefecture={activePrefModalData.prefecture}
+          visitedCount={activePrefModalData.visitedCount}
+          totalCount={activePrefModalData.totalCount}
+          visitedMunicipalities={activePrefModalData.visitedMunicipalities}
+          firstVisitCodes={activePrefModalData.firstVisitCodes}
+          onJumpToOutings={(filter) => {
+            setMapModalPref(null);
+            onJumpToArea(filter);
+          }}
+          onClose={() => setMapModalPref(null)}
+        />
       )}
     </div>
   );

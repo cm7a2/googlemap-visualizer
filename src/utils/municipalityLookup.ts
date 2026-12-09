@@ -472,27 +472,105 @@ export function searchMunicipalities(
   return [...exactPrefix, ...partial].slice(0, limit);
 }
 
+const NORTHERN_TERRITORIES_CODES = new Set([
+  '01695', // 色丹村
+  '01696', // 泊村
+  '01697', // 留夜別村
+  '01698', // 留別村
+  '01699', // 紗那村
+  '01700', // 蘂取村
+]);
+
+function isOfficialCoverageMunicipality(code: string, municipality: string): boolean {
+  if (!municipality || municipality === '所属未定地') return false;
+  if (NORTHERN_TERRITORIES_CODES.has(code)) return false;
+  return true;
+}
+
 let prefMuniCountsCache: Record<string, number> | null = null;
+let totalOfficialMuniCountCache: number | null = null;
+
+function initOfficialCounts(): void {
+  if (prefMuniCountsCache && totalOfficialMuniCountCache !== null) return;
+  const topo = rawTopoJson as unknown as Topology<{
+    'N03-21_210101': GeometryCollection<RawProps>;
+  }>;
+  const objectKey = Object.keys(topo.objects)[0] as 'N03-21_210101';
+  const geoms = topo.objects[objectKey].geometries;
+  const counts: Record<string, number> = {};
+  let total = 0;
+
+  for (const g of geoms) {
+    const props = g.properties ?? {};
+    const prefecture = (props.N03_001 ?? '').trim();
+    const municipality = (props.N03_004 || props.N03_003 || '').trim();
+    const code = (props.N03_007 ?? '').trim();
+    if (!prefecture || !isOfficialCoverageMunicipality(code, municipality)) continue;
+    counts[prefecture] = (counts[prefecture] ?? 0) + 1;
+    total += 1;
+  }
+
+  prefMuniCountsCache = counts;
+  totalOfficialMuniCountCache = total;
+}
 
 /**
- * Returns the exact total number of domestic Japanese municipalities bundled in the index (1,751).
+ * Returns the exact official total number of Japanese municipalities (1,741, excluding
+ * 所属未定地 and the 6 Northern Territories villages).
  */
 export function getTotalDomesticMunicipalityCount(): number {
-  initMunicipalityIndex();
-  return indexedList?.length ?? 1751;
+  initOfficialCounts();
+  return totalOfficialMuniCountCache ?? 1741;
 }
 
 /**
- * Returns the exact number of municipalities in each Japanese prefecture.
+ * Returns the exact official number of municipalities in each Japanese prefecture
+ * (e.g., 北海道: 179, 東京都: 62, 神奈川県: 33, 沖縄県: 41).
  */
 export function getDomesticMunicipalityCountsByPrefecture(): Record<string, number> {
-  if (prefMuniCountsCache) return prefMuniCountsCache;
-  initMunicipalityIndex();
-  const counts: Record<string, number> = {};
-  for (const m of indexedList ?? []) {
-    counts[m.prefecture] = (counts[m.prefecture] ?? 0) + 1;
-  }
-  prefMuniCountsCache = counts;
-  return counts;
+  initOfficialCounts();
+  return prefMuniCountsCache ?? {};
 }
+
+export interface PrefectureMunicipalityPolygon {
+  code: string;
+  prefecture: string;
+  municipality: string;
+  fullLabel: string;
+  minLng: number;
+  minLat: number;
+  maxLng: number;
+  maxLat: number;
+  center: LatLng;
+  polygons: number[][][][];
+}
+
+/**
+ * Returns all official municipality polygon geometries inside a given Japanese prefecture
+ * for crisp offline SVG choropleth map popups.
+ */
+export function getPrefectureMunicipalityPolygons(
+  prefecture: string
+): PrefectureMunicipalityPolygon[] {
+  initMunicipalityIndex();
+  if (!indexedList) return [];
+  return indexedList
+    .filter(
+      (m) => m.prefecture === prefecture && isOfficialCoverageMunicipality(m.code, m.municipality)
+    )
+    .map((m) => ({
+      code: m.code,
+      prefecture: m.prefecture,
+      municipality: m.municipality,
+      fullLabel: m.fullLabel,
+      minLng: m.minLng,
+      minLat: m.minLat,
+      maxLng: m.maxLng,
+      maxLat: m.maxLat,
+      center: m.center,
+      polygons: m.polygons,
+    }))
+    .sort((a, b) => a.code.localeCompare(b.code));
+}
+
 

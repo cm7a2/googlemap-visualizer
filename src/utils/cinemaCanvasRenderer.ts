@@ -517,19 +517,28 @@ export function drawGlowingTrajectory({
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // 1. Subtle constellation ghost preview of the entire route (single batched stroke!)
-  ctx.save();
-  ctx.setLineDash([4 * s, 6 * s]);
-  ctx.lineWidth = 1.5 * s;
-  ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.22)' : 'rgba(15, 118, 110, 0.22)';
-  ctx.beginPath();
-  const ghostMinStepSq = track.isPeriodTrack ? 6.25 : 2.25;
-  for (const leg of track.legs) {
-    const pts = projectAndSimplifyPolyline(leg.coords, project, width, height, ghostMinStepSq);
-    if (pts) appendFlatPolyline(ctx, pts);
+  // 1. Subtle constellation ghost preview of remaining route legs (skip already-completed legs to halve per-frame projection work!)
+  const ghostStartIdx = Math.max(0, frame.completedLegs.length - 1);
+  if (ghostStartIdx < track.legs.length) {
+    ctx.save();
+    ctx.setLineDash([4 * s, 6 * s]);
+    ctx.lineWidth = 1.5 * s;
+    ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.22)' : 'rgba(15, 118, 110, 0.22)';
+    ctx.beginPath();
+    const ghostMinStepSq = track.isPeriodTrack ? 16 : 6.25;
+    for (let li = ghostStartIdx; li < track.legs.length; li++) {
+      const pts = projectAndSimplifyPolyline(
+        track.legs[li].coords,
+        project,
+        width,
+        height,
+        ghostMinStepSq
+      );
+      if (pts) appendFlatPolyline(ctx, pts);
+    }
+    ctx.stroke();
+    ctx.restore();
   }
-  ctx.stroke();
-  ctx.restore();
 
   // 2. Persistent completed glowing route beam — projected ONCE and batched by color (ZERO shadowBlur!)
   if (frame.completedLegs.length > 0) {
@@ -1002,7 +1011,8 @@ export function drawVideoHudOverlay(
   width: number,
   height: number,
   track: AnimatedOutingTrack,
-  frame: CinemaFrameSample
+  frame: CinemaFrameSample,
+  showLocationInfo = true
 ): void {
   const s = Math.min(width, height) / 720;
   const pad = Math.round(28 * s);
@@ -1010,8 +1020,8 @@ export function drawVideoHudOverlay(
   const distText = formatCinemaDistanceKm(frame.traveledKm);
 
   const cardW = Math.min(width - pad * 2, Math.round(335 * s));
-  const hasActiveOuting = track.isPeriodTrack && frame.activeOutingTitle;
-  const cardH = Math.round((hasActiveOuting ? 174 : 152) * s);
+  const hasActiveOuting = showLocationInfo && track.isPeriodTrack && Boolean(frame.activeOutingTitle);
+  const cardH = Math.round((!showLocationInfo ? 124 : hasActiveOuting ? 174 : 152) * s);
 
   ctx.save();
 
@@ -1053,22 +1063,24 @@ export function drawVideoHudOverlay(
   ctx.fillText(distText, innerX, y);
   ctx.shadowBlur = 0;
 
-  // Live area badge
-  y += 26 * s;
-  ctx.beginPath();
-  ctx.arc(innerX + 4 * s, y, 4 * s, 0, Math.PI * 2);
-  ctx.fillStyle = '#2dd4bf';
-  ctx.fill();
+  // Live area & outing name — shown ONLY during active travel, hidden at opening/closing overview
+  if (showLocationInfo) {
+    y += 26 * s;
+    ctx.beginPath();
+    ctx.arc(innerX + 4 * s, y, 4 * s, 0, Math.PI * 2);
+    ctx.fillStyle = '#2dd4bf';
+    ctx.fill();
 
-  ctx.font = `600 ${Math.round(13 * s)}px "Noto Sans JP", sans-serif`;
-  ctx.fillStyle = '#e2e8f0';
-  ctx.fillText(frame.currentAreaLabel, innerX + 15 * s, y + 0.5 * s, cardW - 48 * s);
+    ctx.font = `600 ${Math.round(13 * s)}px "Noto Sans JP", sans-serif`;
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText(frame.currentAreaLabel, innerX + 15 * s, y + 0.5 * s, cardW - 48 * s);
 
-  if (hasActiveOuting) {
-    y += 20 * s;
-    ctx.font = `500 ${Math.round(12 * s)}px "Noto Sans JP", sans-serif`;
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillText(`おでかけ: ${frame.activeOutingTitle}`, innerX, y, cardW - 36 * s);
+    if (hasActiveOuting) {
+      y += 20 * s;
+      ctx.font = `500 ${Math.round(12 * s)}px "Noto Sans JP", sans-serif`;
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(`おでかけ: ${frame.activeOutingTitle}`, innerX, y, cardW - 36 * s);
+    }
   }
 
   // Subtle bottom-right watermark

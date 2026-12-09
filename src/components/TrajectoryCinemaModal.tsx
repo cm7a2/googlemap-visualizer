@@ -175,6 +175,7 @@ export function TrajectoryCinemaModal({
   const hudDateElRef = useRef<HTMLSpanElement>(null);
   const hudTimeElRef = useRef<HTMLSpanElement>(null);
   const hudDistElRef = useRef<HTMLSpanElement>(null);
+  const hudLocationRowRef = useRef<HTMLDivElement>(null);
   const hudAreaElRef = useRef<HTMLSpanElement>(null);
   const hudOutingElRef = useRef<HTMLSpanElement>(null);
   const sliderElRef = useRef<HTMLInputElement>(null);
@@ -192,6 +193,7 @@ export function TrajectoryCinemaModal({
 
   // progressRef tracks normalized cinema timelineT (0..1): opening overview -> zoomed follow -> closing overview
   const progressRef = useRef(prefersReducedMotion ? 1 : 0);
+  const cameraTimelineTRef = useRef(prefersReducedMotion ? 1 : 0);
   const isPlayingRef = useRef(!prefersReducedMotion);
   const autoCameraRef = useRef(true);
   const rotationModeRef = useRef<CinemaRotationMode>(initialRotationMode);
@@ -206,7 +208,9 @@ export function TrajectoryCinemaModal({
   const themeRef = useRef<MapTheme>(initialTheme);
   const rafRef = useRef<number | null>(null);
   const lastFrameMsRef = useRef(0);
+  const smoothedDtRef = useRef(16.67);
   const lastHudSyncMsRef = useRef(0);
+  const lastIdleDrawMsRef = useRef(0);
 
   useEffect(() => {
     speedRef.current = speed;
@@ -343,6 +347,14 @@ export function TrajectoryCinemaModal({
       ctx.restore();
       renderedCalloutsRef.current = calloutHits;
 
+      const showLocationHud = timelineT > 0.06 && timelineT < 0.86;
+      if (hudLocationRowRef.current) {
+        const nextDisplay = showLocationHud ? '' : 'none';
+        if (hudLocationRowRef.current.style.display !== nextDisplay) {
+          hudLocationRowRef.current.style.display = nextDisplay;
+        }
+      }
+
       const now = performance.now();
       if (syncReactHud) {
         lastHudSyncMsRef.current = now;
@@ -364,7 +376,10 @@ export function TrajectoryCinemaModal({
           hudDistElRef.current.textContent = formatCinemaDistanceKm(frame.traveledKm);
         }
         if (hudAreaElRef.current) hudAreaElRef.current.textContent = frame.currentAreaLabel;
-        if (hudOutingElRef.current) hudOutingElRef.current.textContent = frame.activeOutingTitle;
+        if (hudOutingElRef.current) {
+          hudOutingElRef.current.textContent = frame.activeOutingTitle;
+          hudOutingElRef.current.style.display = frame.activeOutingTitle ? '' : 'none';
+        }
         if (sliderElRef.current) sliderElRef.current.value = String(Math.round(timelineT * 1000));
       }
     },
@@ -390,6 +405,7 @@ export function TrajectoryCinemaModal({
     if (!moved) return false;
 
     lastCameraPoseRef.current = pose;
+    cameraTimelineTRef.current = timelineT;
     map.jumpTo({
       center: [pose.lng, pose.lat],
       zoom: pose.zoom,
@@ -424,6 +440,9 @@ export function TrajectoryCinemaModal({
         pitch: OVERVIEW_PITCH,
         bearing: OVERVIEW_BEARING,
         maxPitch: 68,
+        fadeDuration: 0,
+        refreshExpiredTiles: false,
+        maxTileCacheSize: 96,
         attributionControl: false,
         canvasContextAttributes: {
           preserveDrawingBuffer: true,
@@ -551,7 +570,8 @@ export function TrajectoryCinemaModal({
     // 0-frame lockstep: redraw 2D glowing overlay immediately whenever WebGL finishes painting a frame!
     const syncOnRender = () => {
       if (isExportingRef.current) return;
-      renderOverlayFrame(progressRef.current, performance.now(), false);
+      const drawT = autoCameraRef.current ? cameraTimelineTRef.current : progressRef.current;
+      renderOverlayFrame(drawT, performance.now(), false);
     };
     map.on('render', syncOnRender);
     map.on('resize', () => {
@@ -570,7 +590,7 @@ export function TrajectoryCinemaModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track]);
 
-  // Rebuild camera plan immediately when the user switches camera rotation strength (OFF / 弱 / 強)
+  // Rebuild camera plan immediately when the user switches camera rotation strength (OFF / 弱 / 中 / 強)
   useEffect(() => {
     const overviewPose = overviewPoseRef.current;
     if (!overviewPose) return;
@@ -610,7 +630,13 @@ export function TrajectoryCinemaModal({
     if (src) {
       src.setData(choroplethGeo);
     } else {
-      map.addSource('cinema-munis', { type: 'geojson', data: choroplethGeo });
+      map.addSource('cinema-munis', {
+        type: 'geojson',
+        data: choroplethGeo,
+        maxzoom: 9,
+        tolerance: 0.6,
+        buffer: 24,
+      });
       map.addLayer({
         id: 'cinema-munis-fill',
         type: 'fill',
@@ -643,10 +669,14 @@ export function TrajectoryCinemaModal({
       : Math.min(16500, Math.max(11500, 9800 + track.legs.length * 600));
 
     lastFrameMsRef.current = performance.now();
+    smoothedDtRef.current = 16.67;
 
     const tick = (now: number) => {
-      const dt = Math.min(50, Math.max(0, now - lastFrameMsRef.current));
+      const rawDt = Math.min(48, Math.max(4, now - lastFrameMsRef.current));
       lastFrameMsRef.current = now;
+      // Exponentially smooth frame delta to prevent micro-stutters from single slow frames
+      const dt = Math.min(32, Math.max(8, smoothedDtRef.current * 0.72 + rawDt * 0.28));
+      smoothedDtRef.current = dt;
       const baseDurationMs = baseCoreMs + (cameraPlanRef.current?.recommendedExtraMs ?? 0);
 
       if (isPlayingRef.current && !isExporting) {
@@ -656,14 +686,16 @@ export function TrajectoryCinemaModal({
         // When camera moved, map.on('render') fires on the exact WebGL paint to draw in 0-frame lockstep;
         // draw directly only when camera is holding steady (opening/closing holds or manual camera) or finishing.
         if (!movedCamera || next >= 1) {
+          cameraTimelineTRef.current = next;
           renderOverlayFrame(next, now, next >= 1);
         }
         if (next >= 1) {
           isPlayingRef.current = false;
           setIsPlaying(false);
         }
-      } else if (!isExporting) {
-        // Keep the starburst orb gently breathing even while paused
+      } else if (!isExporting && now - lastIdleDrawMsRef.current >= 42) {
+        // Keep the starburst orb gently breathing at ~24fps while paused without saturating GPU
+        lastIdleDrawMsRef.current = now;
         renderOverlayFrame(progressRef.current, now, false);
       }
 
@@ -688,6 +720,7 @@ export function TrajectoryCinemaModal({
     } else {
       if (progressRef.current >= 0.995) {
         progressRef.current = 0;
+        cameraTimelineTRef.current = 0;
         autoCameraRef.current = true;
         setAutoCamera(true);
         applyCameraForTimeline(0);
@@ -701,6 +734,7 @@ export function TrajectoryCinemaModal({
   const handleReplay = () => {
     if (isExporting) return;
     progressRef.current = 0;
+    cameraTimelineTRef.current = 0;
     autoCameraRef.current = true;
     setAutoCamera(true);
     applyCameraForTimeline(0);
@@ -715,6 +749,7 @@ export function TrajectoryCinemaModal({
     isPlayingRef.current = false;
     setIsPlaying(false);
     progressRef.current = t;
+    cameraTimelineTRef.current = t;
     applyCameraForTimeline(t);
     renderOverlayFrame(t, performance.now(), true);
   };
@@ -1051,12 +1086,20 @@ export function TrajectoryCinemaModal({
             </span>
           </div>
 
-          <div className="cinema-hud-location">
+          <div
+            ref={hudLocationRowRef}
+            className="cinema-hud-location"
+            style={{ display: hudProgress > 0.06 && hudProgress < 0.86 ? undefined : 'none' }}
+          >
             <span ref={hudAreaElRef} id="cinema-hud-area">
               {hudAreaLabel}
             </span>
-            {track.isPeriodTrack && hudOutingTitle && (
-              <span ref={hudOutingElRef} className="cinema-hud-outing-chip">
+            {track.isPeriodTrack && (
+              <span
+                ref={hudOutingElRef}
+                className="cinema-hud-outing-chip"
+                style={{ display: hudOutingTitle ? undefined : 'none' }}
+              >
                 {hudOutingTitle}
               </span>
             )}

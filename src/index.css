@@ -3402,7 +3402,7 @@ a:focus-visible {
   padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--border-hairline);
-  background: var(--bg-card);
+  background: var(--bg-surface);
   color: var(--ink-primary);
   font-size: 0.78rem;
   font-weight: 600;
@@ -3433,8 +3433,8 @@ a:focus-visible {
 .pref-muni-coverage-grid {
   display: grid;
   grid-template-columns: repeat(1, minmax(0, 1fr));
-  gap: 10px 18px;
-  max-height: 400px;
+  gap: 8px 16px;
+  max-height: 420px;
   overflow-y: auto;
   padding-right: 4px;
 }
@@ -3442,6 +3442,10 @@ a:focus-visible {
 @media (min-width: 720px) {
   .pref-muni-coverage-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .summary-two-col .pref-muni-coverage-grid {
+    grid-template-columns: repeat(1, minmax(0, 1fr));
   }
 }
 
@@ -3950,7 +3954,7 @@ a:focus-visible {
 }
 
 .location-badge.auto {
-  background: var(--bg-card);
+  background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   color: var(--ink-secondary);
 }
@@ -3981,7 +3985,7 @@ a:focus-visible {
   height: 32px;
   border-radius: 8px;
   border: 1px solid var(--border-hairline);
-  background: var(--bg-card);
+  background: var(--bg-surface);
   color: var(--ink-secondary);
   display: inline-flex;
   align-items: center;
@@ -4002,7 +4006,7 @@ a:focus-visible {
   padding: 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--accent-border);
-  background: var(--bg-card);
+  background: var(--bg-surface);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -4070,7 +4074,7 @@ a:focus-visible {
   flex-shrink: 0;
   padding: 3px 9px;
   border-radius: 999px;
-  background: var(--bg-card);
+  background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   font-size: 0.72rem;
   font-weight: 700;
@@ -4090,7 +4094,7 @@ a:focus-visible {
   padding: 0 11px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
-  background: var(--bg-card);
+  background: var(--bg-surface);
   color: var(--ink-muted);
 }
 
@@ -4129,7 +4133,7 @@ a:focus-visible {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   padding: 7px 10px;
-  background: var(--bg-card);
+  background: var(--bg-surface);
 }
 
 .picker-error {
@@ -4190,3 +4194,248 @@ a:focus-visible {
   font-size: 0.78rem;
   color: var(--ink-muted);
 }
+
+/* =========================================================
+   Prefecture Municipality Choropleth Map Modal
+   ========================================================= */
+.pref-map-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.pref-map-dialog {
+  width: min(680px, 100%);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.34);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pref-map-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pref-map-title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--ink-primary);
+}
+
+.pref-map-subtitle {
+  margin: 4px 0 0;
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+
+.pref-map-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pref-map-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.pref-map-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pref-map-swatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.pref-map-swatch.visited {
+  background: #0d9488;
+}
+
+.pref-map-swatch.first {
+  background: #f59e0b;
+}
+
+.pref-map-swatch.unvisited {
+  background: #e2e8f0;
+  border: 1px solid #cbd5e1;
+}
+
+.pref-map-stage {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.pref-map-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 360px;
+}
+
+.pref-map-svg .muni-poly {
+  stroke: #ffffff;
+  stroke-width: 0.85;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  cursor: pointer;
+  transition: fill 120ms ease, opacity 120ms ease;
+}
+
+.pref-map-svg .muni-poly.unvisited {
+  fill: #dbe4ee;
+}
+
+.pref-map-svg .muni-poly.unvisited:hover,
+.pref-map-svg .muni-poly.unvisited.active {
+  fill: #cbd5e1;
+  stroke: #475569;
+  stroke-width: 1.4;
+}
+
+.pref-map-svg .muni-poly.visited {
+  fill: #0d9488;
+}
+
+.pref-map-svg .muni-poly.visited:hover,
+.pref-map-svg .muni-poly.visited.active {
+  fill: #0f766e;
+  stroke: #042f2e;
+  stroke-width: 1.6;
+}
+
+.pref-map-svg .muni-poly.first {
+  fill: #f59e0b;
+}
+
+.pref-map-svg .muni-poly.first:hover,
+.pref-map-svg .muni-poly.first.active {
+  fill: #d97706;
+  stroke: #78350f;
+  stroke-width: 1.6;
+}
+
+.pref-map-info-bar {
+  min-height: 44px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pref-map-info-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.86rem;
+}
+
+.pref-map-info-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.pref-map-info-status.visited {
+  color: var(--accent-hover);
+}
+
+.pref-map-info-status.unvisited {
+  color: var(--ink-muted);
+}
+
+.pref-map-info-placeholder {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.pref-map-visited-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pref-map-visited-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.pref-map-visited-chips {
+  max-height: 112px;
+  overflow-y: auto;
+}
+
+.first-visit-muni-chip.selected-ring {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.pref-map-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.pref-coverage-row-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pref-coverage-map-hint {
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  transition: color 140ms ease;
+}
+
+.pref-coverage-row-btn:hover .pref-coverage-map-hint {
+  color: var(--accent);
+}
+

@@ -27,6 +27,7 @@ import {
 import { haversineKm, parseLatLng } from '../geo';
 import {
   getMunicipalityBounds,
+  getPrefectureMunicipalityPolygons,
   lookupMunicipality,
   searchMunicipalities,
 } from '../municipalityLookup';
@@ -1177,15 +1178,19 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(candidates.some((c) => c.areaLabel.includes('世田谷区'))).toBe(true);
     expect(new Set(candidates.map((c) => c.code)).size).toBe(candidates.length);
 
-    // Municipality coverage totals sum cleanly across all 7 regions AND all 47 prefectures to exact 1,742
-    expect(insights.totalDomesticMunicipalities).toBe(1742);
+    // Municipality coverage totals sum cleanly across all 7 regions AND all 47 prefectures to exact official 1,741
+    // (Hokkaido = 179 excluding the 6 Northern Territories villages; Tokyo = 62; Okinawa = 41)
+    expect(insights.totalDomesticMunicipalities).toBe(1741);
     expect(insights.visitedDomesticMunicipalityCount).toBe(4);
     const regionMuniSum = insights.regions.reduce((s, r) => s + r.totalMunicipalityCount, 0);
-    expect(regionMuniSum).toBe(insights.totalDomesticMunicipalities);
+    expect(regionMuniSum).toBe(1741);
     const visitedRegionMuniSum = insights.regions.reduce((s, r) => s + r.visitedMunicipalityCount, 0);
     expect(visitedRegionMuniSum).toBe(insights.visitedDomesticMunicipalityCount);
     expect(insights.prefectureMuniProgress).toHaveLength(47);
-    expect(insights.prefectureMuniProgress.reduce((s, p) => s + p.totalCount, 0)).toBe(1742);
+    expect(insights.prefectureMuniProgress.reduce((s, p) => s + p.totalCount, 0)).toBe(1741);
+    expect(insights.prefectureMuniProgress.find((p) => p.prefecture === '北海道')?.totalCount).toBe(179);
+    expect(insights.prefectureMuniProgress.find((p) => p.prefecture === '東京都')?.totalCount).toBe(62);
+    expect(insights.prefectureMuniProgress.find((p) => p.prefecture === '沖縄県')?.totalCount).toBe(41);
     const kanagawaProgress = insights.prefectureMuniProgress.find((p) => p.prefecture === '神奈川県')!;
     expect(kanagawaProgress.visitedCount).toBe(2);
     expect(kanagawaProgress.totalCount).toBe(33);
@@ -1283,6 +1288,17 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
       northOverview.zoom + Math.max(0.45, Math.min(2.3, (10.4 - northOverview.zoom) * 0.52))
     );
     expect(maxOvernightZoom).toBeGreaterThan(baseFollowMax + 0.5);
+  });
+
+  it('returns official prefecture municipality polygons excluding Northern Territories (Hokkaido = 179)', () => {
+    const hokkaido = getPrefectureMunicipalityPolygons('北海道');
+    expect(hokkaido).toHaveLength(179);
+    expect(hokkaido.some((m) => m.code >= '01695' && m.code <= '01700')).toBe(false);
+    expect(hokkaido.some((m) => m.municipality === '札幌市')).toBe(true);
+
+    const kanagawa = getPrefectureMunicipalityPolygons('神奈川県');
+    expect(kanagawa).toHaveLength(33);
+    expect(kanagawa.every((m) => m.polygons.length > 0)).toBe(true);
   });
 });
 

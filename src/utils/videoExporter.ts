@@ -523,7 +523,14 @@ export async function exportTrajectoryVideo({
         overnightGlows,
       });
 
-      drawVideoHudOverlay(ctx, outW, outH, track, frame);
+      drawVideoHudOverlay(
+        ctx,
+        outW,
+        outH,
+        track,
+        frame,
+        timelineT > 0.06 && timelineT < 0.86
+      );
     };
 
     // Paint initial overview frame before attaching captureStream so first frame is never blank
