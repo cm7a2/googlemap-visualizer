@@ -43,6 +43,14 @@ import {
   tripHasOutingPlace,
 } from './utils/analytics';
 import {
+  loadGooglePlacesApiKey,
+  loadPlaceNameEntries,
+  saveGooglePlacesApiKey,
+  savePlaceNameEntries,
+  toCustomNamesMap,
+  type ResolvedPlaceEntry,
+} from './utils/placeNameResolver';
+import {
   buildOutingRouteTrack,
   buildPeriodOutingTrack,
   type AnimatedOutingTrack,
@@ -150,6 +158,10 @@ export default function App() {
   );
   const [workOverride, setWorkOverride] = useState<SavedLocationOverride[] | null>(() =>
     loadWorkOverride()
+  );
+  const [googleApiKey, setGoogleApiKey] = useState<string>(() => loadGooglePlacesApiKey());
+  const [placeNameEntries, setPlaceNameEntries] = useState<Record<string, ResolvedPlaceEntry>>(
+    () => loadPlaceNameEntries()
   );
   const [excludeWorkplaces, setExcludeWorkplaces] = useState(true);
   const [hideHomeVicinity, setHideHomeVicinity] = useState(true);
@@ -381,6 +393,82 @@ export default function App() {
     });
   }, []);
 
+  const customNames = useMemo(() => toCustomNamesMap(placeNameEntries), [placeNameEntries]);
+
+  const handleSaveGoogleApiKey = useCallback((nextKey: string) => {
+    const trimmed = nextKey.trim();
+    setGoogleApiKey(trimmed);
+    saveGooglePlacesApiKey(trimmed);
+  }, []);
+
+  const handleSaveManualPlaceName = useCallback((placeKey: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    setPlaceNameEntries((prev) => {
+      const next: Record<string, ResolvedPlaceEntry> = {
+        ...prev,
+        [placeKey]: {
+          name: trimmed,
+          source: 'manual',
+          ...(prev[placeKey]?.category ? { category: prev[placeKey].category } : {}),
+          updatedAt: Date.now(),
+        },
+      };
+      savePlaceNameEntries(next);
+      return next;
+    });
+  }, []);
+
+  const handleResolveApiPlaceName = useCallback(
+    (placeKey: string, entry: ResolvedPlaceEntry) => {
+      setPlaceNameEntries((prev) => {
+        if (prev[placeKey]?.source === 'manual') return prev;
+        const next: Record<string, ResolvedPlaceEntry> = {
+          ...prev,
+          [placeKey]: entry,
+        };
+        savePlaceNameEntries(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleDeletePlaceName = useCallback((placeKey: string) => {
+    setPlaceNameEntries((prev) => {
+      if (!(placeKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[placeKey];
+      savePlaceNameEntries(next);
+      return next;
+    });
+  }, []);
+
+  const handleClearApiCache = useCallback(() => {
+    setPlaceNameEntries((prev) => {
+      const next: Record<string, ResolvedPlaceEntry> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (v.source === 'manual') {
+          next[k] = v;
+        }
+      }
+      savePlaceNameEntries(next);
+      return next;
+    });
+  }, []);
+
+  const handleImportPlaceNames = useCallback((imported: Record<string, ResolvedPlaceEntry>) => {
+    setPlaceNameEntries((prev) => {
+      const next: Record<string, ResolvedPlaceEntry> = { ...prev };
+      for (const [k, v] of Object.entries(imported)) {
+        if (next[k]?.source === 'manual' && v.source !== 'manual') continue;
+        next[k] = v;
+      }
+      savePlaceNameEntries(next);
+      return next;
+    });
+  }, []);
+
   const allTrips = useMemo(
     () =>
       timelineData
@@ -388,21 +476,21 @@ export default function App() {
             timelineData,
             homeBase,
             thresholdKm,
-            {},
+            customNames,
             excludeWorkplaces ? workBases : [],
             excludedMuniCodes,
             { includeWorkVisits: !excludeWorkplaces }
           )
         : [],
-    [timelineData, homeBase, thresholdKm, excludeWorkplaces, workBases, excludedMuniCodes]
+    [timelineData, homeBase, thresholdKm, customNames, excludeWorkplaces, workBases, excludedMuniCodes]
   );
 
   const analytics = useMemo(
     () =>
       timelineData
-        ? computeTimelineAnalytics(timelineData, period, homeBase, allTrips, {})
+        ? computeTimelineAnalytics(timelineData, period, homeBase, allTrips, customNames)
         : null,
-    [timelineData, period, homeBase, allTrips]
+    [timelineData, period, homeBase, allTrips, customNames]
   );
 
   const periodTrips = useMemo(() => analytics?.trips ?? [], [analytics]);
@@ -419,8 +507,8 @@ export default function App() {
 
   const outingAreas = useMemo(() => aggregateOutingAreas(scopedTrips), [scopedTrips]);
   const outingPlaces = useMemo(
-    () => aggregateOutingPlaces(scopedTrips, allTrips, period.mode),
-    [scopedTrips, allTrips, period.mode]
+    () => aggregateOutingPlaces(scopedTrips, allTrips, period.mode, customNames),
+    [scopedTrips, allTrips, period.mode, customNames]
   );
 
   const filteredTrips = useMemo(() => {
@@ -431,10 +519,10 @@ export default function App() {
       );
     }
     if (areaFilter.kind === 'place') {
-      return scopedTrips.filter((t) => tripHasOutingPlace(t, areaFilter.value));
+      return scopedTrips.filter((t) => tripHasOutingPlace(t, areaFilter.value, customNames));
     }
     return scopedTrips.filter((t) => t.municipalities.some((m) => m.code === areaFilter.value));
-  }, [scopedTrips, areaFilter]);
+  }, [scopedTrips, areaFilter, customNames]);
 
   const periodTitle = useMemo(() => {
     const suffix = overnightOnly ? '（宿泊）' : '';
@@ -795,6 +883,14 @@ export default function App() {
               }}
               onJumpToArea={handleJumpToArea}
               onSelectTrip={handleSelectTrip}
+              onOpenPlaceSettings={() => {
+                setActiveTab('settings');
+                window.setTimeout(() => {
+                  document
+                    .getElementById('settings-place-names')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 60);
+              }}
             />
           )}
 
@@ -807,6 +903,7 @@ export default function App() {
                 overseasCountries={outingAreas.overseasCountries}
                 municipalities={outingAreas.municipalities}
                 places={outingPlaces}
+                customNames={customNames}
                 thresholdKm={thresholdKm}
                 selectedTripId={cinemaSelection.kind === 'trip' ? cinemaSelection.tripId : null}
                 areaFilter={areaFilter}
@@ -865,6 +962,15 @@ export default function App() {
               excludedAreas={excludedAreas}
               onExcludeArea={handleExcludeArea}
               onRestoreArea={handleRestoreArea}
+              allTrips={allTrips}
+              googleApiKey={googleApiKey}
+              onSaveGoogleApiKey={handleSaveGoogleApiKey}
+              placeNameEntries={placeNameEntries}
+              onSaveManualPlaceName={handleSaveManualPlaceName}
+              onResolveApiPlaceName={handleResolveApiPlaceName}
+              onDeletePlaceName={handleDeletePlaceName}
+              onClearApiCache={handleClearApiCache}
+              onImportPlaceNames={handleImportPlaceNames}
               hideHomeVicinity={hideHomeVicinity}
               onToggleHideHomeVicinity={() => setHideHomeVicinity((v) => !v)}
               cinemaTheme={cinemaTheme}

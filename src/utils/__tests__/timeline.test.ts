@@ -44,6 +44,13 @@ import {
   smoothPolylineCatmullRom,
 } from '../routeAnimation';
 import { buildSampleTimelineJson } from '../sampleData';
+import {
+  extractOutingPlaceTargets,
+  fetchGooglePlaceNamesBatch,
+  parseImportedPlaceNameJson,
+  toCustomNamesMap,
+  type ResolvedPlaceEntry,
+} from '../placeNameResolver';
 import { DARK_MAP_PALETTE, buildMapBaseStyle } from '../mapStyles';
 import {
   computeSummaryCardMetrics,
@@ -1498,6 +1505,139 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     const komazawaKey = allPlaces[1].key;
     expect(trips5.filter((t) => tripHasOutingPlace(t, futakoKey))).toHaveLength(2);
     expect(trips5.filter((t) => tripHasOutingPlace(t, komazawaKey))).toHaveLength(1);
+  });
+
+  it('resolves unnamed placeIds via Google Places API (New), preserves manual overrides, and imports JSON dictionaries', async () => {
+    const entries = [
+      {
+        startTime: '2026-04-01T00:00:00+09:00',
+        endTime: '2026-04-01T08:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.6612,139.6982' },
+        },
+      },
+      // Unnamed real-looking placeId 1 (3h) -> should be fetched
+      {
+        startTime: '2026-04-01T10:00:00+09:00',
+        endTime: '2026-04-01T13:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJCewJkL2LGGAR3Qmk0vCTGkg',
+            placeLocation: 'geo:35.3193,139.5501',
+          },
+        },
+      },
+      // Unnamed real-looking placeId 2 (2h) -> already manually labeled -> must NOT be fetched
+      {
+        startTime: '2026-04-01T13:30:00+09:00',
+        endTime: '2026-04-01T15:30:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJ51cu8IcbXWARiRtXIothAS4',
+            placeLocation: 'geo:35.3167,139.5356',
+          },
+        },
+      },
+      // Unnamed real-looking placeId 3 (1h) -> returns 404 -> skipped cleanly
+      {
+        startTime: '2026-04-01T16:00:00+09:00',
+        endTime: '2026-04-01T17:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJRetiredPlaceId123456789',
+            placeLocation: 'geo:35.3250,139.5560',
+          },
+        },
+      },
+    ];
+
+    const parsed = parseTimelineFiles([{ name: 'ondevice.json', data: entries }]);
+    const home = detectHomeBase(parsed);
+    const trips = detectAllTrips(parsed, home, 10, {});
+    expect(trips).toHaveLength(1);
+
+    const existingEntries: Record<string, ResolvedPlaceEntry> = {
+      ChIJ51cu8IcbXWARiRtXIothAS4: {
+        name: 'お気に入りカフェ',
+        source: 'manual',
+        updatedAt: 1_700_000_000_000,
+      },
+    };
+
+    const targets = extractOutingPlaceTargets(trips, existingEntries);
+    expect(targets).toHaveLength(3);
+    expect(targets[0].placeId).toBe('ChIJCewJkL2LGGAR3Qmk0vCTGkg');
+    expect(targets[0].nameSource).toBe('none');
+    expect(targets[0].hasFetchablePlaceId).toBe(true);
+    expect(targets[1].nameSource).toBe('manual');
+    expect(targets[1].currentName).toBe('お気に入りカフェ');
+
+    const calledUrls: string[] = [];
+    const calledFieldMasks: string[] = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      calledUrls.push(url);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      calledFieldMasks.push(headers['X-Goog-FieldMask'] ?? '');
+
+      if (url.includes('ChIJCewJkL2LGGAR3Qmk0vCTGkg')) {
+        return new Response(
+          JSON.stringify({
+            displayName: { text: '鶴岡八幡宮' },
+            primaryTypeDisplayName: { text: '神社' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ error: { message: 'Not found' } }), { status: 404 });
+    };
+
+    const mergedEntries: Record<string, ResolvedPlaceEntry> = { ...existingEntries };
+    const outcome = await fetchGooglePlaceNamesBatch({
+      apiKey: 'AIzaSyTestKey123456',
+      targets,
+      fetchImpl: mockFetch,
+      onResolved: (key, entry) => {
+        mergedEntries[key] = entry;
+      },
+    });
+
+    // Only the 2 unnamed targets were requested; manually labeled placeId was NOT requested
+    expect(calledUrls).toHaveLength(2);
+    expect(calledUrls.some((u) => u.includes('ChIJ51cu8IcbXWARiRtXIothAS4'))).toBe(false);
+    expect(calledFieldMasks.every((m) => m === 'displayName,primaryTypeDisplayName')).toBe(true);
+    expect(outcome.resolvedCount).toBe(1);
+    expect(outcome.skippedCount).toBe(1);
+    expect(outcome.fatalError).toBeUndefined();
+    expect(mergedEntries['ChIJCewJkL2LGGAR3Qmk0vCTGkg']?.name).toBe('鶴岡八幡宮');
+    expect(mergedEntries['ChIJCewJkL2LGGAR3Qmk0vCTGkg']?.category).toBe('神社');
+
+    // Resolved + manual names immediately power aggregateOutingPlaces
+    const customMap = toCustomNamesMap(mergedEntries);
+    const places = aggregateOutingPlaces(trips, trips, 'all', customMap);
+    expect(places.map((p) => p.placeName)).toEqual(['鶴岡八幡宮', 'お気に入りカフェ']);
+
+    // Fatal 403 auth error fails fast with a clear Japanese message
+    const forbiddenFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ error: { message: 'Places API (New) has not been used' } }), {
+        status: 403,
+      });
+    const errOutcome = await fetchGooglePlaceNamesBatch({
+      apiKey: 'AIzaSyBadKey',
+      targets,
+      fetchImpl: forbiddenFetch,
+    });
+    expect(errOutcome.fatalError).toContain('403');
+    expect(errOutcome.fatalError).toContain('Places API (New)');
+
+    // JSON backup/restore round-trip
+    const imported = parseImportedPlaceNameJson(JSON.stringify({ version: 1, entries: mergedEntries }));
+    expect(imported['ChIJCewJkL2LGGAR3Qmk0vCTGkg']?.name).toBe('鶴岡八幡宮');
+    expect(imported['ChIJ51cu8IcbXWARiRtXIothAS4']?.source).toBe('manual');
   });
 });
 

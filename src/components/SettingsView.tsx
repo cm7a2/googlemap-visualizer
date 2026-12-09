@@ -20,6 +20,7 @@ import {
 import { useMemo, useState } from 'react';
 import {
   OUTING_THRESHOLDS_KM,
+  type DetectedTrip,
   type OutingThresholdKm,
 } from '../types/timeline';
 import type {
@@ -33,6 +34,8 @@ import {
   searchMunicipalities,
   type MunicipalitySearchItem,
 } from '../utils/municipalityLookup';
+import type { ResolvedPlaceEntry } from '../utils/placeNameResolver';
+import { PlaceNameSettingsCard } from './PlaceNameSettingsCard';
 import type {
   CinemaMapTheme,
   CinemaPlaybackSpeed,
@@ -78,6 +81,16 @@ interface SettingsViewProps {
   excludedAreas: ExcludedAreaItem[];
   onExcludeArea: (code: string, label: string) => void;
   onRestoreArea: (code: string) => void;
+  // Place name resolution (Google Places API + manual)
+  allTrips: DetectedTrip[];
+  googleApiKey: string;
+  onSaveGoogleApiKey: (apiKey: string) => void;
+  placeNameEntries: Record<string, ResolvedPlaceEntry>;
+  onSaveManualPlaceName: (placeKey: string, name: string) => void;
+  onResolveApiPlaceName: (placeKey: string, entry: ResolvedPlaceEntry) => void;
+  onDeletePlaceName: (placeKey: string) => void;
+  onClearApiCache: () => void;
+  onImportPlaceNames: (entries: Record<string, ResolvedPlaceEntry>) => void;
   // Privacy
   hideHomeVicinity: boolean;
   onToggleHideHomeVicinity: () => void;
@@ -354,6 +367,15 @@ export function SettingsView({
   excludedAreas,
   onExcludeArea,
   onRestoreArea,
+  allTrips,
+  googleApiKey,
+  onSaveGoogleApiKey,
+  placeNameEntries,
+  onSaveManualPlaceName,
+  onResolveApiPlaceName,
+  onDeletePlaceName,
+  onClearApiCache,
+  onImportPlaceNames,
   hideHomeVicinity,
   onToggleHideHomeVicinity,
   cinemaTheme,
@@ -676,6 +698,19 @@ export function SettingsView({
           )}
         </div>
       </section>
+
+      {/* 3b. Place Name Resolution (Google Places API New + Manual Labels) */}
+      <PlaceNameSettingsCard
+        trips={allTrips}
+        googleApiKey={googleApiKey}
+        onSaveGoogleApiKey={onSaveGoogleApiKey}
+        placeNameEntries={placeNameEntries}
+        onSaveManualPlaceName={onSaveManualPlaceName}
+        onResolveApiPlaceName={onResolveApiPlaceName}
+        onDeletePlaceName={onDeletePlaceName}
+        onClearApiCache={onClearApiCache}
+        onImportPlaceNames={onImportPlaceNames}
+      />
 
       {/* 4. Privacy & Cinema Animation Defaults */}
       <section id="settings-privacy-cinema" className="surface-card" aria-label="プライバシーと軌跡アニメーション設定">

@@ -50,6 +50,7 @@ interface SummaryDashboardProps {
   onDrillDownPeriod: (year: number, month?: number) => void;
   onJumpToArea: (filter: OutingAreaFilter) => void;
   onSelectTrip: (trip: DetectedTrip) => void;
+  onOpenPlaceSettings?: () => void;
 }
 
 function formatShortDate(ymd: string, periodMode: PeriodFilter['mode']): string {
@@ -97,6 +98,7 @@ export function SummaryDashboard({
   onDrillDownPeriod,
   onJumpToArea,
   onSelectTrip,
+  onOpenPlaceSettings,
 }: SummaryDashboardProps) {
   const [rankingMode, setRankingMode] = useState<'muni' | 'pref' | 'place'>('muni');
   const [coverageMode, setCoverageMode] = useState<'pref' | 'muni'>('pref');
@@ -881,6 +883,36 @@ export function SummaryDashboard({
               </button>
             ))}
           </div>
+        </section>
+      )}
+
+      {places.length === 0 && scopedTrips.length > 0 && onOpenPlaceSettings && (
+        <section
+          id="card-outing-places-hint"
+          className="surface-card place-discover-banner"
+          aria-label="場所名取得のご案内"
+        >
+          <div className="place-discover-text">
+            <Building2
+              size={18}
+              style={{ color: 'var(--accent)', flexShrink: 0, marginTop: 2 }}
+              aria-hidden="true"
+            />
+            <div>
+              <strong>場所名（スポット）別のランキング・分析も利用できます</strong>
+              <span>
+                設定タブで Google Places API キーを入力して自動取得するか、よく行く場所を手動で登録するとスポット別集計が表示されます
+              </span>
+            </div>
+          </div>
+          <button
+            id="btn-open-place-settings"
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onOpenPlaceSettings}
+          >
+            場所名を設定する
+          </button>
         </section>
       )}
 

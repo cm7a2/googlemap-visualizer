@@ -12,10 +12,11 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import type { DetectedTrip, OutingAreaFilter } from '../types/timeline';
-import type {
-  OutingAreaSummary,
-  OutingPlaceSummary,
-  OutingPrefectureSummary,
+import {
+  getVisitPlaceKey,
+  type OutingAreaSummary,
+  type OutingPlaceSummary,
+  type OutingPrefectureSummary,
 } from '../utils/analytics';
 import {
   formatDateJP,
@@ -32,6 +33,7 @@ interface OutingListProps {
   overseasCountries: OutingPrefectureSummary[];
   municipalities: OutingAreaSummary[];
   places: OutingPlaceSummary[];
+  customNames?: Record<string, string>;
   thresholdKm: number;
   selectedTripId: string | null;
   areaFilter: OutingAreaFilter | null;
@@ -50,6 +52,7 @@ export function OutingList({
   overseasCountries,
   municipalities,
   places,
+  customNames,
   thresholdKm,
   selectedTripId,
   areaFilter,
@@ -252,8 +255,9 @@ export function OutingList({
               const namedSpots = Array.from(
                 new Set(
                   trip.visits
-                    .filter((v) => v.semanticType !== 'home' && v.placeName?.trim())
-                    .map((v) => v.placeName!.trim())
+                    .filter((v) => v.semanticType !== 'home')
+                    .map((v) => customNames?.[getVisitPlaceKey(v)]?.trim() || v.placeName?.trim() || '')
+                    .filter((name) => name.length > 0)
                 )
               );
               return (
