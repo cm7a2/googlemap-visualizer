@@ -319,6 +319,7 @@ export function getVisitDisplayName(
 }
 
 export const MIN_STAY_DURATION_MIN = 5;
+export const MIN_OUTING_AREA_STAY_MIN = 60;
 
 function formatShortPrefecture(pref: string): string {
   if (pref === '北海道') return '北海道';
@@ -858,9 +859,6 @@ export function detectAllTrips(
         }>;
       }
     >();
-    const prefSet = new Set<string>();
-    const countrySet = new Set<string>();
-
     let runMuniCode = '';
     let runStartDate = '';
     let runEndDate = '';
@@ -870,13 +868,6 @@ export function detectAllTrips(
 
     for (const v of visits) {
       const area = lookupMunicipality(v.lat, v.lng);
-      if (area.isDomestic) {
-        prefSet.add(area.prefecture);
-        countrySet.add('日本');
-      } else {
-        countrySet.add(area.country);
-      }
-
       const key = area.code;
       const existing = muniMap.get(key);
       const weight = Math.max(v.durationMin, 15);
@@ -958,7 +949,8 @@ export function detectAllTrips(
     const sortedMunis = Array.from(muniMap.values()).sort(
       (a, b) => b.sortWeight - a.sortWeight || b.visitCount - a.visitCount
     );
-    const municipalities: TripMunicipalitySummary[] = sortedMunis.map((m) => ({
+    // 軌跡アニメーションのピン用: 5分以上滞在した全市区町村
+    const stopMunicipalities: TripMunicipalitySummary[] = sortedMunis.map((m) => ({
       code: m.code,
       prefecture: m.prefecture,
       municipality: m.municipality,
@@ -975,10 +967,30 @@ export function detectAllTrips(
       stays: m.stays,
     }));
 
-    const hasRealIntl = sortedMunis.some(
+    // お出かけとしてカウントする地域は「合計1時間（60分）以上滞在した地域」に限定
+    const municipalities = stopMunicipalities.filter(
+      (m) => m.durationMin >= MIN_OUTING_AREA_STAY_MIN
+    );
+    if (municipalities.length === 0) {
+      continue;
+    }
+
+    const prefSet = new Set<string>();
+    const countrySet = new Set<string>();
+    for (const m of municipalities) {
+      if (m.isDomestic) {
+        prefSet.add(m.prefecture);
+        countrySet.add('日本');
+      } else {
+        countrySet.add(m.country);
+      }
+    }
+
+    const hasRealIntl = municipalities.some(
       (a) => !a.isDomestic && !a.code.startsWith('intl:other:')
     );
-    const isInternational = hasRealIntl || (prefSet.size === 0 && sortedMunis.some((a) => !a.isDomestic));
+    const isInternational =
+      hasRealIntl || (prefSet.size === 0 && municipalities.some((a) => !a.isDomestic));
     const prefectures = Array.from(prefSet);
     const countries = Array.from(countrySet);
 
@@ -986,7 +998,7 @@ export function detectAllTrips(
     if (nights > 0) {
       if (isInternational) {
         const countryDur = new Map<string, number>();
-        for (const a of sortedMunis) {
+        for (const a of municipalities) {
           if (a.isDomestic || a.code.startsWith('intl:other:')) continue;
           countryDur.set(a.country, (countryDur.get(a.country) ?? 0) + a.durationMin);
         }
@@ -994,22 +1006,25 @@ export function detectAllTrips(
         title = topCountry ? `${topCountry}旅行` : '海外旅行';
       } else if (prefectures.length > 0) {
         const prefDur = new Map<string, number>();
-        for (const a of sortedMunis) {
+        for (const a of municipalities) {
           if (!a.isDomestic) continue;
           prefDur.set(a.prefecture, (prefDur.get(a.prefecture) ?? 0) + a.durationMin);
         }
-        const topPref = Array.from(prefDur.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? prefectures[0];
+        const topPref =
+          Array.from(prefDur.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? prefectures[0];
         title = `${formatShortPrefecture(topPref)}旅行`;
       }
     } else if (isInternational) {
-      const intlAreas = sortedMunis.filter((a) => !a.isDomestic && !a.code.startsWith('intl:other:'));
-      const topIntl = (intlAreas.length > 0 ? intlAreas : sortedMunis)
+      const intlAreas = municipalities.filter(
+        (a) => !a.isDomestic && !a.code.startsWith('intl:other:')
+      );
+      const topIntl = (intlAreas.length > 0 ? intlAreas : municipalities)
         .slice(0, 2)
         .map((a) => `${a.country} ${a.municipality}`);
       title = Array.from(new Set(topIntl)).join('・');
     } else if (prefectures.length === 1) {
       const pref = prefectures[0];
-      const topCities = sortedMunis
+      const topCities = municipalities
         .filter((a) => a.prefecture === pref)
         .slice(0, 2)
         .map((a) => a.municipality);
@@ -1017,7 +1032,7 @@ export function detectAllTrips(
       title = uniqueCities.length > 0 ? `${pref}（${uniqueCities.join('・')}）` : pref;
     } else if (prefectures.length > 1) {
       const prefMinutes = new Map<string, number>();
-      for (const a of sortedMunis) {
+      for (const a of municipalities) {
         if (!a.isDomestic) continue;
         prefMinutes.set(a.prefecture, (prefMinutes.get(a.prefecture) ?? 0) + a.durationMin);
       }
@@ -1075,6 +1090,7 @@ export function detectAllTrips(
       prefectures,
       countries,
       municipalities,
+      stopMunicipalities,
       isInternational,
       maxDistanceFromHomeKm: maxDistKm,
       totalMoveDistanceKm,

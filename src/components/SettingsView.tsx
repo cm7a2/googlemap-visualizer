@@ -591,7 +591,7 @@ export function SettingsView({
         <div className="settings-row-item">
           <div className="settings-row-text">
             <strong>おでかけ判定距離（自宅から）</strong>
-            <span>自宅からこの距離以上離れた滞在（5分以上）をおでかけとして集計します</span>
+            <span>自宅からこの距離以上離れ、1時間以上滞在した地域をおでかけとして集計します（軌跡アニメーションでは5分以上の滞在にピンを表示）</span>
           </div>
           <div className="segmented" role="radiogroup" aria-label="自宅からの距離しきい値">
             {OUTING_THRESHOLDS_KM.map((km) => (

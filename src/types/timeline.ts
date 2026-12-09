@@ -224,7 +224,10 @@ export interface DetectedTrip {
   nights: number;
   prefectures: string[];
   countries: string[];
+  /** お出かけとしてカウントされる地域（合計60分以上滞在した市区町村） */
   municipalities: TripMunicipalitySummary[];
+  /** 軌跡アニメーションでピン表示する滞在地域（5分以上滞在した市区町村） */
+  stopMunicipalities?: TripMunicipalitySummary[];
   isInternational: boolean;
   maxDistanceFromHomeKm: number;
   totalMoveDistanceKm: number;

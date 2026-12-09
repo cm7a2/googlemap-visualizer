@@ -793,7 +793,8 @@ function finalizeTrack(
   rawLegs: RawLeg[],
   municipalities: TripMunicipalitySummary[],
   homeBase: HomeBaseInfo | null,
-  maskHomeRadiusKm = 0
+  maskHomeRadiusKm = 0,
+  stopMunicipalities?: TripMunicipalitySummary[]
 ): AnimatedOutingTrack {
   const maskActive = Boolean(homeBase && maskHomeRadiusKm > 0);
   const maskedLegs =
@@ -807,6 +808,14 @@ function finalizeTrack(
       ? municipalities.filter((m) => haversineKm(homeBase, m.center) >= maskHomeRadiusKm)
       : municipalities;
   const finalMunis = effectiveMunis.length > 0 ? effectiveMunis : municipalities;
+
+  const rawStopMunis =
+    stopMunicipalities && stopMunicipalities.length > 0 ? stopMunicipalities : municipalities;
+  const effectiveStopMunis =
+    maskActive && homeBase
+      ? rawStopMunis.filter((m) => haversineKm(homeBase, m.center) >= maskHomeRadiusKm)
+      : rawStopMunis;
+  const finalStopMunis = effectiveStopMunis.length > 0 ? effectiveStopMunis : rawStopMunis;
 
   let totalLengthKm = 0;
   let minLng = Infinity;
@@ -859,7 +868,7 @@ function finalizeTrack(
     });
   }
 
-  const stops: TrackStop[] = finalMunis.map((m) => {
+  const stops: TrackStop[] = finalStopMunis.map((m) => {
     extendBounds(m.center.lng, m.center.lat);
     if (m.isDomestic) {
       const muniBounds = getMunicipalityBounds(m.code);
@@ -935,7 +944,8 @@ export function buildOutingRouteTrack(
     rawLegs,
     trip.municipalities,
     homeBase,
-    maskHomeRadiusKm
+    maskHomeRadiusKm,
+    trip.stopMunicipalities ?? trip.municipalities
   );
 }
 
@@ -954,6 +964,22 @@ export function buildPeriodOutingTrack(
   const chronological = [...trips].sort((a, b) => a.startMs - b.startMs);
   const allRawLegs: RawLeg[] = [];
   const muniMap = new Map<string, TripMunicipalitySummary>();
+  const stopMuniMap = new Map<string, TripMunicipalitySummary>();
+
+  const mergeMuniInto = (
+    target: Map<string, TripMunicipalitySummary>,
+    m: TripMunicipalitySummary
+  ) => {
+    const existing = target.get(m.code);
+    if (existing) {
+      existing.durationMin += m.durationMin;
+      existing.visitCount += m.visitCount;
+      existing.isOvernight = existing.isOvernight || m.isOvernight;
+      existing.stays = [...existing.stays, ...m.stays];
+    } else {
+      target.set(m.code, { ...m, stays: [...m.stays] });
+    }
+  };
 
   for (const trip of chronological) {
     const tripLegs = extractRawLegsForTrip(trip, homeBase, chronological.length >= 3);
@@ -962,15 +988,10 @@ export function buildPeriodOutingTrack(
     }
 
     for (const m of trip.municipalities) {
-      const existing = muniMap.get(m.code);
-      if (existing) {
-        existing.durationMin += m.durationMin;
-        existing.visitCount += m.visitCount;
-        existing.isOvernight = existing.isOvernight || m.isOvernight;
-        existing.stays = [...existing.stays, ...m.stays];
-      } else {
-        muniMap.set(m.code, { ...m, stays: [...m.stays] });
-      }
+      mergeMuniInto(muniMap, m);
+    }
+    for (const m of trip.stopMunicipalities ?? trip.municipalities) {
+      mergeMuniInto(stopMuniMap, m);
     }
   }
 
@@ -979,6 +1000,9 @@ export function buildPeriodOutingTrack(
   const first = chronological[0];
   const last = chronological[chronological.length - 1];
   const municipalities = Array.from(muniMap.values()).sort(
+    (a, b) => b.durationMin - a.durationMin
+  );
+  const stopMunicipalities = Array.from(stopMuniMap.values()).sort(
     (a, b) => b.durationMin - a.durationMin
   );
 
@@ -991,7 +1015,8 @@ export function buildPeriodOutingTrack(
     allRawLegs,
     municipalities,
     homeBase,
-    maskHomeRadiusKm
+    maskHomeRadiusKm,
+    stopMunicipalities
   );
 }
 

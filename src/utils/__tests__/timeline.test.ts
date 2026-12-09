@@ -420,9 +420,13 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     const trips = detectAllTrips(parsed, home, 50, {});
     expect(trips).toHaveLength(1);
     expect(trips[0].title).toBe('北海道旅行');
-    // 4-minute Oarai stop must be excluded, while exact 5-minute Mito stay must be included
+    // 4-minute Oarai stop must be excluded everywhere; 5-minute Mito stay is excluded from counted outing areas (< 60 min)
+    // but retained in stopMunicipalities (>= 5 min) for trajectory animation pins
     expect(trips[0].municipalities.some((m) => m.municipality.includes('大洗'))).toBe(false);
-    expect(trips[0].municipalities.some((m) => m.municipality.includes('水戸'))).toBe(true);
+    expect(trips[0].municipalities.some((m) => m.municipality.includes('水戸'))).toBe(false);
+    expect(trips[0].prefectures).not.toContain('茨城県');
+    expect(trips[0].stopMunicipalities?.some((m) => m.municipality.includes('大洗'))).toBe(false);
+    expect(trips[0].stopMunicipalities?.some((m) => m.municipality.includes('水戸'))).toBe(true);
 
     // 2. Offshore ferry midpoint should display 海上 (never 海外)
     const track = buildOutingRouteTrack(trips[0], home);
@@ -460,11 +464,13 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(trips[0].nights).toBe(3);
     expect(trips[0].days).toBe(4);
     // Both midnight-crossing municipalities (Tomakomai & Aomori) must be flagged as overnight stays,
-    // while the 5-minute Mito stay must remain non-overnight
+    // while the 5-minute Mito stay remains a non-overnight pin in trajectory stops
     const muniByName = new Map(trips[0].municipalities.map((m) => [m.municipality, m]));
     expect(muniByName.get('苫小牧市')?.isOvernight).toBe(true);
     expect(muniByName.get('青森市')?.isOvernight).toBe(true);
-    expect(muniByName.get('水戸市')?.isOvernight).toBe(false);
+    expect(muniByName.has('水戸市')).toBe(false);
+    const stopByName = new Map(track.stops.map((s) => [s.shortLabel, s]));
+    expect(stopByName.get('水戸市')?.isOvernight).toBe(false);
     const endFrame = sampleCinemaFrame(track, 1);
     expect(endFrame.stopStates.length).toBe(3);
     expect(endFrame.stopStates.filter((s) => s.isOvernight)).toHaveLength(2);
@@ -1299,6 +1305,96 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     const kanagawa = getPrefectureMunicipalityPolygons('神奈川県');
     expect(kanagawa).toHaveLength(33);
     expect(kanagawa.every((m) => m.polygons.length > 0)).toBe(true);
+  });
+
+  it('counts outings only for municipalities stayed >= 60 min while showing >= 5 min pins in trajectory animation', () => {
+    const entries = [
+      // Home in Shibuya
+      {
+        startTime: '2026-08-01T00:00:00+09:00',
+        endTime: '2026-08-01T08:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.6612,139.6982' },
+        },
+      },
+      // Day 1: Quick 45-min errand in Kamakura (< 60 min) -> must NOT count as an outing!
+      {
+        startTime: '2026-08-01T10:00:00+09:00',
+        endTime: '2026-08-01T10:45:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeLocation: 'geo:35.3193,139.5501' },
+        },
+      },
+      {
+        startTime: '2026-08-01T12:00:00+09:00',
+        endTime: '2026-08-02T08:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.6612,139.6982' },
+        },
+      },
+      // Day 2: Outing with 20-min stop in Fujisawa (5..59m), 4-min pass-through in Chigasaki (<5m),
+      // and two 35-min visits in Kamakura (total 70 min >= 60 min!)
+      {
+        startTime: '2026-08-02T09:30:00+09:00',
+        endTime: '2026-08-02T09:50:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeLocation: 'geo:35.3390,139.4900' }, // 藤沢市 (20 min)
+        },
+      },
+      {
+        startTime: '2026-08-02T10:00:00+09:00',
+        endTime: '2026-08-02T10:04:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeLocation: 'geo:35.3338,139.4048' }, // 茅ヶ崎市 (4 min)
+        },
+      },
+      {
+        startTime: '2026-08-02T10:30:00+09:00',
+        endTime: '2026-08-02T11:05:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeLocation: 'geo:35.3193,139.5501' }, // 鎌倉市 (35 min)
+        },
+      },
+      {
+        startTime: '2026-08-02T11:20:00+09:00',
+        endTime: '2026-08-02T11:55:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { placeLocation: 'geo:35.3167,139.5356' }, // 鎌倉市 (35 min -> total 70 min!)
+        },
+      },
+    ];
+
+    const parsed = parseTimelineFiles([{ name: 'stay_tiers.json', data: entries }]);
+    const home = detectHomeBase(parsed);
+    const trips = detectAllTrips(parsed, home, 10, {});
+
+    // Only Day 2 qualifies (Day 1's 45-min trip has no >= 60 min municipality)
+    expect(trips).toHaveLength(1);
+    expect(trips[0].startDate).toBe('2026-08-02');
+    // Counted outing areas: ONLY 鎌倉市 (70 min >= 60 min)
+    expect(trips[0].municipalities.map((m) => m.municipality)).toEqual(['鎌倉市']);
+    const areas = aggregateOutingAreas(trips);
+    expect(areas.municipalities.map((m) => m.municipality)).toEqual(['鎌倉市']);
+
+    // Trajectory animation pins: BOTH 鎌倉市 (70 min) AND 藤沢市 (20 min >= 5 min), excluding 茅ヶ崎市 (4 min < 5 min)
+    const singleTrack = buildOutingRouteTrack(trips[0], home);
+    const singleStopNames = singleTrack.stops.map((s) => s.shortLabel);
+    expect(singleStopNames).toContain('鎌倉市');
+    expect(singleStopNames).toContain('藤沢市');
+    expect(singleStopNames).not.toContain('茅ヶ崎市');
+
+    const periodTrack = buildPeriodOutingTrack(trips, home, '2026年の軌跡')!;
+    const periodStopNames = periodTrack.stops.map((s) => s.shortLabel);
+    expect(periodStopNames).toContain('鎌倉市');
+    expect(periodStopNames).toContain('藤沢市');
+    expect(periodStopNames).not.toContain('茅ヶ崎市');
   });
 });
 
