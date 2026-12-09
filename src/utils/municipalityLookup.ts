@@ -424,4 +424,50 @@ export function getMunicipalityBounds(
   ];
 }
 
+export interface MunicipalitySearchItem {
+  code: string;
+  prefecture: string;
+  municipality: string;
+  fullLabel: string;
+  center: LatLng;
+}
 
+/**
+ * Searches all 1,751 Japanese municipalities offline by prefecture or municipality name.
+ */
+export function searchMunicipalities(
+  query: string,
+  limit = 20
+): MunicipalitySearchItem[] {
+  initMunicipalityIndex();
+  const q = query.trim().replace(/\s+/g, '');
+  if (!q || !indexedList) return [];
+
+  const exactPrefix: MunicipalitySearchItem[] = [];
+  const partial: MunicipalitySearchItem[] = [];
+
+  for (const m of indexedList) {
+    const compact = `${m.prefecture}${m.municipality}`;
+    if (m.municipality.startsWith(q) || compact.startsWith(q)) {
+      exactPrefix.push({
+        code: m.code,
+        prefecture: m.prefecture,
+        municipality: m.municipality,
+        fullLabel: m.fullLabel,
+        center: m.center,
+      });
+    } else if (compact.includes(q) || m.fullLabel.includes(query.trim())) {
+      partial.push({
+        code: m.code,
+        prefecture: m.prefecture,
+        municipality: m.municipality,
+        fullLabel: m.fullLabel,
+        center: m.center,
+      });
+    }
+  }
+
+  exactPrefix.sort((a, b) => a.code.localeCompare(b.code));
+  partial.sort((a, b) => a.code.localeCompare(b.code));
+  return [...exactPrefix, ...partial].slice(0, limit);
+}

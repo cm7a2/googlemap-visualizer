@@ -1,5 +1,4 @@
 import {
-  Building2,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -9,15 +8,12 @@ import {
   MapPin,
   Moon,
   Play,
-  Shield,
-  X,
 } from 'lucide-react';
 import { useState } from 'react';
 import type { DetectedTrip } from '../types/timeline';
 import type {
   OutingAreaSummary,
   OutingPrefectureSummary,
-  WorkBaseInfo,
 } from '../utils/analytics';
 import {
   formatDateJP,
@@ -38,19 +34,12 @@ interface OutingListProps {
   areaFilter: { kind: 'pref'; value: string } | { kind: 'muni'; value: string } | null;
   overnightOnly: boolean;
   overnightTripCount: number;
-  workBases: WorkBaseInfo[];
-  excludedAreas: Array<{ code: string; label: string }>;
-  excludeWorkplaces: boolean;
-  hideHomeVicinity: boolean;
   onToggleOvernightOnly: () => void;
-  onToggleExcludeWorkplaces: () => void;
-  onToggleHideHomeVicinity: () => void;
   onSelectTrip: (trip: DetectedTrip) => void;
   onChangeAreaFilter: (
     next: { kind: 'pref'; value: string } | { kind: 'muni'; value: string } | null
   ) => void;
   onExcludeArea: (code: string, label: string) => void;
-  onRestoreArea: (code: string) => void;
 }
 
 export function OutingList({
@@ -64,17 +53,10 @@ export function OutingList({
   areaFilter,
   overnightOnly,
   overnightTripCount,
-  workBases,
-  excludedAreas,
-  excludeWorkplaces,
-  hideHomeVicinity,
   onToggleOvernightOnly,
-  onToggleExcludeWorkplaces,
-  onToggleHideHomeVicinity,
   onSelectTrip,
   onChangeAreaFilter,
   onExcludeArea,
-  onRestoreArea,
 }: OutingListProps) {
   const [areaMode, setAreaMode] = useState<'pref' | 'muni'>('pref');
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -183,7 +165,7 @@ export function OutingList({
           )}
         </div>
 
-        <div className="work-exclude-bar" role="group" aria-label="フィルタ・プライバシー設定">
+        <div className="work-exclude-bar" role="group" aria-label="おでかけフィルタ">
           <button
             id="toggle-overnight-only"
             type="button"
@@ -199,57 +181,6 @@ export function OutingList({
               <span className="toggle-thumb" />
             </span>
           </button>
-
-          <button
-            id="toggle-exclude-work"
-            type="button"
-            role="switch"
-            aria-checked={excludeWorkplaces}
-            className={`privacy-toggle-chip ${excludeWorkplaces ? 'active' : ''}`}
-            title={
-              workBases.length > 0
-                ? `職場・通勤先を除外（自動検出: ${workBases.map((w) => w.areaLabel).join(' / ')}）— OFFですべて表示`
-                : '職場・通勤先を除外（OFFですべて表示）'
-            }
-            onClick={onToggleExcludeWorkplaces}
-          >
-            <Building2 size={12} aria-hidden="true" />
-            <span>職場除外</span>
-            <span className="toggle-track" aria-hidden="true">
-              <span className="toggle-thumb" />
-            </span>
-          </button>
-
-          <button
-            id="toggle-hide-home"
-            type="button"
-            role="switch"
-            aria-checked={hideHomeVicinity}
-            className={`privacy-toggle-chip ${hideHomeVicinity ? 'active' : ''}`}
-            title="軌跡アニメーション・マップで自宅周辺5kmの経路と自宅ピンを非表示にします"
-            onClick={onToggleHideHomeVicinity}
-          >
-            <Shield size={12} aria-hidden="true" />
-            <span>自宅周辺5km非表示</span>
-            <span className="toggle-track" aria-hidden="true">
-              <span className="toggle-thumb" />
-            </span>
-          </button>
-
-          {excludeWorkplaces &&
-            excludedAreas.map((area) => (
-              <button
-                key={area.code}
-                type="button"
-                className="work-exclude-pill manual"
-                title={`${area.label}の除外を解除`}
-                onClick={() => onRestoreArea(area.code)}
-              >
-                <EyeOff size={11} aria-hidden="true" />
-                {area.label}
-                <X size={11} aria-hidden="true" />
-              </button>
-            ))}
         </div>
       </div>
 
@@ -261,7 +192,7 @@ export function OutingList({
             <br />
             {overnightOnly
               ? '「宿泊のみ」フィルタを解除するか、期間を変更してみてください。'
-              : `判定距離（現在 ${thresholdKm}km+）を下げるか、期間を変更してみてください。`}
+              : `設定タブで判定距離（現在 ${thresholdKm}km+）を変更するか、期間を変更してみてください。`}
           </div>
         ) : (
           <div className="outing-cards-grid">

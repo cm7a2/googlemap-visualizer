@@ -2,18 +2,19 @@ import {
   BarChart3,
   Compass,
   FolderOpen,
-  Home,
+  Image as ImageIcon,
   MapPin,
   Route,
+  Settings,
   ShieldCheck,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ImportView } from './components/ImportView';
 import { OutingList } from './components/OutingList';
-import { OutingMapView } from './components/OutingMapView';
 import { PeriodFilterBar } from './components/PeriodFilterBar';
+import { SettingsView, type SavedLocationOverride } from './components/SettingsView';
+import { SummaryDashboard } from './components/SummaryDashboard';
 import { SummaryImageCard } from './components/SummaryImageCard';
-import { TimeSeriesChart } from './components/TimeSeriesChart';
 import {
   TrajectoryCinemaModal,
   type CinemaMapTheme,
@@ -29,12 +30,15 @@ import type {
 } from './types/timeline';
 import {
   aggregateOutingAreas,
+  computeFirstTimeVisits,
+  computePeriodMonthCount,
+  computeSummaryInsights,
   computeTimelineAnalytics,
   detectAllTrips,
   detectHomeBase,
   detectWorkBases,
+  extractFrequentStayCandidates,
 } from './utils/analytics';
-import { formatDistanceKm } from './utils/format';
 import {
   buildOutingRouteTrack,
   buildPeriodOutingTrack,
@@ -46,6 +50,8 @@ import { parseTimelineFiles } from './utils/timelineParser';
 import type { WorkerMessage } from './workers/parseWorker';
 
 const EXCLUDED_AREAS_STORAGE_KEY = 'odekake_excluded_areas_v1';
+const HOME_OVERRIDE_STORAGE_KEY = 'odekake_home_override_v1';
+const WORK_OVERRIDE_STORAGE_KEY = 'odekake_work_override_v1';
 
 interface ExcludedArea {
   code: string;
@@ -67,11 +73,47 @@ function loadExcludedAreas(): ExcludedArea[] {
   }
 }
 
+function isValidLocationOverride(item: unknown): item is SavedLocationOverride {
+  if (!item || typeof item !== 'object') return false;
+  const obj = item as Record<string, unknown>;
+  return (
+    typeof obj.lat === 'number' &&
+    Number.isFinite(obj.lat) &&
+    typeof obj.lng === 'number' &&
+    Number.isFinite(obj.lng) &&
+    typeof obj.areaLabel === 'string' &&
+    typeof obj.source === 'string'
+  );
+}
+
+function loadHomeOverride(): SavedLocationOverride | null {
+  try {
+    const raw = window.localStorage.getItem(HOME_OVERRIDE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isValidLocationOverride(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadWorkOverride(): SavedLocationOverride[] | null {
+  try {
+    const raw = window.localStorage.getItem(WORK_OVERRIDE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return parsed.filter(isValidLocationOverride);
+  } catch {
+    return null;
+  }
+}
+
 function isOvernightTrip(trip: DetectedTrip): boolean {
   return trip.nights > 0 || trip.municipalities.some((m) => m.isOvernight);
 }
 
-type AppTab = 'summary' | 'outings' | 'animation';
+type AppTab = 'summary' | 'outings' | 'animation' | 'image' | 'settings';
 
 type AreaFilter =
   | { kind: 'pref'; value: string }
@@ -95,6 +137,12 @@ export default function App() {
   const [areaFilter, setAreaFilter] = useState<AreaFilter>(null);
   const [overnightOnly, setOvernightOnly] = useState(false);
   const [excludedAreas, setExcludedAreas] = useState<ExcludedArea[]>(() => loadExcludedAreas());
+  const [homeOverride, setHomeOverride] = useState<SavedLocationOverride | null>(() =>
+    loadHomeOverride()
+  );
+  const [workOverride, setWorkOverride] = useState<SavedLocationOverride[] | null>(() =>
+    loadWorkOverride()
+  );
   const [excludeWorkplaces, setExcludeWorkplaces] = useState(true);
   const [hideHomeVicinity, setHideHomeVicinity] = useState(true);
 
@@ -110,6 +158,10 @@ export default function App() {
       workerRef.current?.terminate();
     };
   }, []);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [activeTab]);
 
   const applyParsedData = useCallback((parsed: ParsedTimelineData) => {
     const latestYear = parsed.availableYears[0] ?? new Date().getFullYear();
@@ -212,16 +264,81 @@ export default function App() {
     applyParsedData(parsed);
   }, [applyParsedData]);
 
-  // Global home base, auto-detected workplace(s), & threshold-filtered outings
-  const homeBase = useMemo(
+  // Global home base, auto-detected workplace(s), and optional manual overrides from Settings
+  const detectedHomeBase = useMemo(
     () => (timelineData ? detectHomeBase(timelineData) : null),
     [timelineData]
   );
 
-  const workBases = useMemo(
+  const homeBase = homeOverride ?? detectedHomeBase;
+
+  const detectedWorkBases = useMemo(
     () => (timelineData ? detectWorkBases(timelineData, homeBase) : []),
     [timelineData, homeBase]
   );
+
+  const workBases = workOverride ?? detectedWorkBases;
+
+  const frequentCandidates = useMemo(
+    () => (timelineData ? extractFrequentStayCandidates(timelineData, 10) : []),
+    [timelineData]
+  );
+
+  const handleSaveHome = useCallback((next: SavedLocationOverride) => {
+    setHomeOverride(next);
+    try {
+      window.localStorage.setItem(HOME_OVERRIDE_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    setCinemaSelection({ kind: 'period' });
+  }, []);
+
+  const handleResetHome = useCallback(() => {
+    setHomeOverride(null);
+    try {
+      window.localStorage.removeItem(HOME_OVERRIDE_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    setCinemaSelection({ kind: 'period' });
+  }, []);
+
+  const persistWorkOverride = useCallback((next: SavedLocationOverride[]) => {
+    setWorkOverride(next);
+    try {
+      window.localStorage.setItem(WORK_OVERRIDE_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    setCinemaSelection({ kind: 'period' });
+  }, []);
+
+  const handleAddWorkBase = useCallback(
+    (next: SavedLocationOverride) => {
+      const base = workOverride ?? detectedWorkBases;
+      persistWorkOverride([...base, next]);
+    },
+    [workOverride, detectedWorkBases, persistWorkOverride]
+  );
+
+  const handleRemoveWorkBase = useCallback(
+    (index: number) => {
+      const base = workOverride ?? detectedWorkBases;
+      persistWorkOverride(base.filter((_, i) => i !== index));
+    },
+    [workOverride, detectedWorkBases, persistWorkOverride]
+  );
+
+  const handleResetWorkBases = useCallback(() => {
+    setWorkOverride(null);
+    try {
+      window.localStorage.removeItem(WORK_OVERRIDE_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    setCinemaSelection({ kind: 'period' });
+  }, []);
 
   const excludedMuniCodes = useMemo(
     () => excludedAreas.map((a) => a.code),
@@ -264,7 +381,7 @@ export default function App() {
             thresholdKm,
             {},
             excludeWorkplaces ? workBases : [],
-            excludeWorkplaces ? excludedMuniCodes : [],
+            excludedMuniCodes,
             { includeWorkVisits: !excludeWorkplaces }
           )
         : [],
@@ -303,23 +420,12 @@ export default function App() {
     return scopedTrips.filter((t) => t.municipalities.some((m) => m.code === areaFilter.value));
   }, [scopedTrips, areaFilter]);
 
-  const filteredOutingAreas = useMemo(
-    () => (areaFilter ? aggregateOutingAreas(filteredTrips) : outingAreas),
-    [areaFilter, filteredTrips, outingAreas]
-  );
-
   const periodTitle = useMemo(() => {
     const suffix = overnightOnly ? '（宿泊）' : '';
     if (period.mode === 'year') return `${period.year}年のおでかけ軌跡${suffix}`;
     if (period.mode === 'month') return `${period.year}年${period.month}月のおでかけ軌跡${suffix}`;
     return `全期間のおでかけ軌跡${suffix}`;
   }, [period, overnightOnly]);
-
-  const periodPlayLabel = useMemo(() => {
-    if (period.mode === 'year') return `${period.year}年全体を再生`;
-    if (period.mode === 'month') return `${period.month}月全体を再生`;
-    return '全期間の軌跡を再生';
-  }, [period]);
 
   const [cinemaTheme, setCinemaTheme] = useState<CinemaMapTheme>('dark');
   const [cinemaSpeed, setCinemaSpeed] = useState<CinemaPlaybackSpeed>(1);
@@ -455,13 +561,23 @@ export default function App() {
     return (analytics?.totalDistanceKm ?? 0) > 0 ? analytics!.totalDistanceKm : outingMoveKm;
   }, [scopedTrips, overnightOnly, analytics]);
 
-  const farthestOuting = useMemo(
+  const periodMonthCount = useMemo(
+    () => (timelineData ? computePeriodMonthCount(timelineData, period) : 1),
+    [timelineData, period]
+  );
+
+  const firstTimeVisits = useMemo(
+    () => computeFirstTimeVisits(allTrips, scopedTrips, period),
+    [allTrips, scopedTrips, period]
+  );
+
+  const summaryInsights = useMemo(
     () =>
-      scopedTrips.reduce<DetectedTrip | null>(
-        (best, t) => (!best || t.maxDistanceFromHomeKm > best.maxDistanceFromHomeKm ? t : best),
-        null
+      computeSummaryInsights(
+        scopedTrips,
+        outingAreas.prefectures.map((p) => p.prefecture)
       ),
-    [scopedTrips]
+    [scopedTrips, outingAreas.prefectures]
   );
 
   const summaryPosterInput: SummaryPosterInput | null = useMemo(() => {
@@ -496,10 +612,14 @@ export default function App() {
     setActiveTab('animation');
   }, []);
 
-  const handleOpenPeriodAnimation = useCallback(() => {
-    setCinemaSelection({ kind: 'period' });
-    setActiveTab('animation');
-  }, []);
+  const handleJumpToArea = useCallback(
+    (next: { kind: 'pref'; value: string } | { kind: 'muni'; value: string }) => {
+      setAreaFilter(next);
+      setCinemaSelection({ kind: 'period' });
+      setActiveTab('outings');
+    },
+    []
+  );
 
   const handleResetData = useCallback(() => {
     setTimelineData(null);
@@ -511,6 +631,9 @@ export default function App() {
   }, []);
 
   const isAnimationTab = Boolean(timelineData && analytics && activeTab === 'animation');
+  const showPeriodBar = Boolean(
+    timelineData && analytics && activeTab !== 'animation' && activeTab !== 'settings'
+  );
 
   return (
     <div className={`app-shell ${isAnimationTab ? 'animation-tab-active' : ''}`}>
@@ -554,19 +677,13 @@ export default function App() {
         </div>
       </header>
 
-      {timelineData && analytics && !isAnimationTab && (
+      {showPeriodBar && timelineData && (
         <PeriodFilterBar
           period={period}
           availableYears={timelineData.availableYears}
           availableMonthsByYear={timelineData.availableMonthsByYear}
-          thresholdKm={thresholdKm}
           onChangePeriod={(next) => {
             setPeriod(next);
-            setCinemaSelection({ kind: 'period' });
-            setAreaFilter(null);
-          }}
-          onChangeThresholdKm={(km) => {
-            setThresholdKm(km);
             setCinemaSelection({ kind: 'period' });
             setAreaFilter(null);
           }}
@@ -607,7 +724,7 @@ export default function App() {
                 <Route size={28} style={{ color: 'var(--accent)' }} aria-hidden="true" />
                 <h2 className="card-title">表示できる軌跡データがありません</h2>
                 <p className="card-subtitle">
-                  現在のフィルタ条件（{overnightOnly ? '宿泊のみ · ' : ''}
+                  現在の条件（{overnightOnly ? '宿泊のみ · ' : ''}
                   自宅から {thresholdKm}km+）に該当するおでかけがありません。
                 </p>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
@@ -639,125 +756,32 @@ export default function App() {
       ) : (
         <main className="main-content tabbed-main-content">
           {activeTab === 'summary' && (
-            <div className="section-stack" role="tabpanel" aria-label="サマリ">
-              {/* Summary KPIs */}
-              <section className="kpi-grid" aria-label="おでかけサマリー">
-                <div className="kpi-card">
-                  <span className="kpi-label">合計移動距離</span>
-                  <div className="kpi-value-row">
-                    <span className="kpi-value tabular">
-                      {Math.round(summaryTotalDistanceKm).toLocaleString('ja-JP')}
-                    </span>
-                    <span className="kpi-unit">km</span>
-                  </div>
-                  <span
-                    className="kpi-note"
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}
-                  >
-                    <Home size={12} aria-hidden="true" />
-                    おでかけ {scopedTrips.length}回（{thresholdKm}km+）
-                    {excludeWorkplaces && workBases.length > 0 && (
-                      <span title={workBases.map((w) => `${w.areaLabel}（${w.source}）`).join(' / ')}>
-                        · 職場除外中
-                      </span>
-                    )}
-                  </span>
-                </div>
-
-                <div className="kpi-card">
-                  <span className="kpi-label">おでかけ日数</span>
-                  <div className="kpi-value-row">
-                    <span className="kpi-value tabular">{totalOutingDays}</span>
-                    <span className="kpi-unit">日</span>
-                  </div>
-                  <span className="kpi-note tabular">
-                    宿泊 {overnightTripCount}回 · 日帰り {Math.max(0, periodTrips.length - overnightTripCount)}回
-                  </span>
-                </div>
-
-                <div className="kpi-card">
-                  <span className="kpi-label">訪れた都道府県</span>
-                  <div className="kpi-value-row">
-                    <span className="kpi-value tabular">{outingAreas.prefectures.length}</span>
-                    <span className="kpi-unit">/ 47</span>
-                  </div>
-                  <span className="kpi-note">
-                    {outingAreas.overseasCountries.length > 0
-                      ? `海外 ${outingAreas.overseasCountries.length}ヶ国・地域`
-                      : '国内のおでかけ実績'}
-                  </span>
-                </div>
-
-                <div className="kpi-card">
-                  <span className="kpi-label">訪れた市区町村</span>
-                  <div className="kpi-value-row">
-                    <span className="kpi-value tabular">{outingAreas.municipalities.length}</span>
-                    <span className="kpi-unit">エリア</span>
-                  </div>
-                  <span
-                    className="kpi-note"
-                    style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                  >
-                    {farthestOuting
-                      ? `最遠 約${Math.round(farthestOuting.maxDistanceFromHomeKm).toLocaleString('ja-JP')}km（${farthestOuting.title}）`
-                      : '都道府県・市区町村で集計'}
-                  </span>
-                </div>
-              </section>
-
-              {/* Overview Map */}
-              <OutingMapView
-                trips={filteredTrips}
-                outingAreas={filteredOutingAreas.municipalities}
-                homeBase={homeBase}
-                hideHomeVicinity={hideHomeVicinity}
-                thresholdKm={thresholdKm}
-                selectedAreaCode={areaFilter?.kind === 'muni' ? areaFilter.value : null}
-                periodPlayLabel={periodPlayLabel}
-                theme={cinemaTheme}
-                onThemeChange={setCinemaTheme}
-                onPlayPeriodTrack={handleOpenPeriodAnimation}
-                onSelectAreaCode={(code) => {
-                  if (code) {
-                    setAreaFilter((curr) =>
-                      curr?.kind === 'muni' && curr.value === code
-                        ? null
-                        : { kind: 'muni', value: code }
-                    );
-                  }
-                }}
-              />
-
-              {/* SNS Year-in-Review Summary Image Generator */}
-              {summaryPosterInput && <SummaryImageCard input={summaryPosterInput} />}
-
-              {/* Period Time-Series Chart */}
-              {analytics.timeSeries.length > 0 && (
-                <section className="surface-card" aria-label="移動距離の推移">
-                  <div className="card-header">
-                    <div>
-                      <h2 className="card-title">移動距離の推移</h2>
-                      <p className="card-subtitle">
-                        合計 {formatDistanceKm(analytics.totalDistanceKm)} · バーをクリックして期間を絞り込めます
-                      </p>
-                    </div>
-                  </div>
-                  <TimeSeriesChart
-                    buckets={analytics.timeSeries}
-                    periodMode={period.mode}
-                    onDrillDown={(year, month) => {
-                      setAreaFilter(null);
-                      setCinemaSelection({ kind: 'period' });
-                      if (month) {
-                        setPeriod({ mode: 'month', year, month });
-                      } else {
-                        setPeriod({ mode: 'year', year, month: 1 });
-                      }
-                    }}
-                  />
-                </section>
-              )}
-            </div>
+            <SummaryDashboard
+              period={period}
+              periodMonthCount={periodMonthCount}
+              summaryTotalDistanceKm={summaryTotalDistanceKm}
+              totalTimeSeriesDistanceKm={analytics.totalDistanceKm}
+              scopedTrips={scopedTrips}
+              totalOutingDays={totalOutingDays}
+              prefectures={outingAreas.prefectures}
+              overseasCountries={outingAreas.overseasCountries}
+              municipalities={outingAreas.municipalities}
+              firstTimeVisits={firstTimeVisits}
+              insights={summaryInsights}
+              transportStats={analytics.transportStats}
+              timeSeries={analytics.timeSeries}
+              onDrillDownPeriod={(year, month) => {
+                setAreaFilter(null);
+                setCinemaSelection({ kind: 'period' });
+                if (month) {
+                  setPeriod({ mode: 'month', year, month });
+                } else {
+                  setPeriod({ mode: 'year', year, month: 1 });
+                }
+              }}
+              onJumpToArea={handleJumpToArea}
+              onSelectTrip={handleSelectTrip}
+            />
           )}
 
           {activeTab === 'outings' && (
@@ -773,35 +797,74 @@ export default function App() {
                 areaFilter={areaFilter}
                 overnightOnly={overnightOnly}
                 overnightTripCount={overnightTripCount}
-                workBases={workBases}
-                excludedAreas={excludedAreas}
-                excludeWorkplaces={excludeWorkplaces}
-                hideHomeVicinity={hideHomeVicinity}
                 onToggleOvernightOnly={() => {
                   setOvernightOnly((v) => !v);
                   setAreaFilter(null);
                   setCinemaSelection({ kind: 'period' });
                 }}
-                onToggleExcludeWorkplaces={() => {
-                  setExcludeWorkplaces((v) => !v);
-                  setAreaFilter(null);
-                  setCinemaSelection({ kind: 'period' });
-                }}
-                onToggleHideHomeVicinity={() => setHideHomeVicinity((v) => !v)}
                 onSelectTrip={handleSelectTrip}
                 onChangeAreaFilter={(next) => {
                   setAreaFilter(next);
                   setCinemaSelection({ kind: 'period' });
                 }}
                 onExcludeArea={handleExcludeArea}
-                onRestoreArea={handleRestoreArea}
               />
             </div>
+          )}
+
+          {activeTab === 'image' && (
+            <div className="section-stack" role="tabpanel" aria-label="サマリ画像">
+              {summaryPosterInput && <SummaryImageCard input={summaryPosterInput} />}
+            </div>
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              sourceFiles={timelineData.sourceFiles}
+              visitCount={timelineData.visits.length}
+              activityCount={timelineData.activities.length}
+              activeHome={homeBase}
+              detectedHome={detectedHomeBase}
+              isHomeCustomized={homeOverride !== null}
+              onSaveHome={handleSaveHome}
+              onResetHome={handleResetHome}
+              activeWorkBases={workBases}
+              detectedWorkBases={detectedWorkBases}
+              isWorkCustomized={workOverride !== null}
+              onAddWorkBase={handleAddWorkBase}
+              onRemoveWorkBase={handleRemoveWorkBase}
+              onResetWorkBases={handleResetWorkBases}
+              frequentCandidates={frequentCandidates}
+              thresholdKm={thresholdKm}
+              onChangeThresholdKm={(km) => {
+                setThresholdKm(km);
+                setCinemaSelection({ kind: 'period' });
+                setAreaFilter(null);
+              }}
+              excludeWorkplaces={excludeWorkplaces}
+              onToggleExcludeWorkplaces={() => {
+                setExcludeWorkplaces((v) => !v);
+                setAreaFilter(null);
+                setCinemaSelection({ kind: 'period' });
+              }}
+              excludedAreas={excludedAreas}
+              onExcludeArea={handleExcludeArea}
+              onRestoreArea={handleRestoreArea}
+              hideHomeVicinity={hideHomeVicinity}
+              onToggleHideHomeVicinity={() => setHideHomeVicinity((v) => !v)}
+              cinemaTheme={cinemaTheme}
+              onChangeCinemaTheme={setCinemaTheme}
+              cinemaSpeed={cinemaSpeed}
+              onChangeCinemaSpeed={setCinemaSpeed}
+              cinemaRotation={cinemaRotation}
+              onChangeCinemaRotation={setCinemaRotation}
+              onResetData={handleResetData}
+            />
           )}
         </main>
       )}
 
-      {/* Persistent Bottom Tab Navigation: サマリ / お出かけ先一覧 / 軌跡アニメーション */}
+      {/* Persistent 5-Tab Bottom Navigation: サマリ / お出かけ / 軌跡 / 画像 / 設定 */}
       {timelineData && analytics && (
         <nav className="app-bottom-tabs" role="tablist" aria-label="ページ切替">
           <div className="app-bottom-tabs-inner">
@@ -813,7 +876,7 @@ export default function App() {
               className={`app-bottom-tab-btn ${activeTab === 'summary' ? 'active' : ''}`}
               onClick={() => setActiveTab('summary')}
             >
-              <BarChart3 size={19} aria-hidden="true" />
+              <BarChart3 size={18} aria-hidden="true" />
               <span>サマリ</span>
             </button>
 
@@ -825,8 +888,8 @@ export default function App() {
               className={`app-bottom-tab-btn ${activeTab === 'outings' ? 'active' : ''}`}
               onClick={() => setActiveTab('outings')}
             >
-              <MapPin size={19} aria-hidden="true" />
-              <span>お出かけ先一覧</span>
+              <MapPin size={18} aria-hidden="true" />
+              <span>お出かけ</span>
               <span className="tab-count-badge tabular">{filteredTrips.length}</span>
             </button>
 
@@ -838,8 +901,32 @@ export default function App() {
               className={`app-bottom-tab-btn ${activeTab === 'animation' ? 'active' : ''}`}
               onClick={() => setActiveTab('animation')}
             >
-              <Route size={19} aria-hidden="true" />
-              <span>軌跡アニメーション</span>
+              <Route size={18} aria-hidden="true" />
+              <span>軌跡</span>
+            </button>
+
+            <button
+              id="tab-image"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'image'}
+              className={`app-bottom-tab-btn ${activeTab === 'image' ? 'active' : ''}`}
+              onClick={() => setActiveTab('image')}
+            >
+              <ImageIcon size={18} aria-hidden="true" />
+              <span>画像</span>
+            </button>
+
+            <button
+              id="tab-settings"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'settings'}
+              className={`app-bottom-tab-btn ${activeTab === 'settings' ? 'active' : ''}`}
+              onClick={() => setActiveTab('settings')}
+            >
+              <Settings size={18} aria-hidden="true" />
+              <span>設定</span>
             </button>
           </div>
         </nav>

@@ -1,27 +1,18 @@
-import { ChevronLeft, ChevronRight, Compass } from 'lucide-react';
-import {
-  OUTING_THRESHOLDS_KM,
-  type OutingThresholdKm,
-  type PeriodFilter,
-  type PeriodMode,
-} from '../types/timeline';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import type { PeriodFilter, PeriodMode } from '../types/timeline';
 
 interface PeriodFilterBarProps {
   period: PeriodFilter;
   availableYears: number[];
   availableMonthsByYear: Record<number, number[]>;
-  thresholdKm: OutingThresholdKm;
   onChangePeriod: (next: PeriodFilter) => void;
-  onChangeThresholdKm: (km: OutingThresholdKm) => void;
 }
 
 export function PeriodFilterBar({
   period,
   availableYears,
   availableMonthsByYear,
-  thresholdKm,
   onChangePeriod,
-  onChangeThresholdKm,
 }: PeriodFilterBarProps) {
   const yearsDesc = availableYears;
   const yearsAsc = [...availableYears].sort((a, b) => a - b);
@@ -190,29 +181,6 @@ export function PeriodFilterBar({
               </button>
             </div>
           )}
-        </div>
-
-        {/* Outing distance threshold switcher: 10km / 30km / 50km / 100km+ */}
-        <div className="threshold-control">
-          <span className="threshold-label">
-            <Compass size={14} aria-hidden="true" />
-            自宅から:
-          </span>
-          <div className="segmented" role="radiogroup" aria-label="おでかけ判定距離">
-            {OUTING_THRESHOLDS_KM.map((km) => (
-              <button
-                key={km}
-                id={`threshold-${km}km`}
-                type="button"
-                role="radio"
-                aria-checked={thresholdKm === km}
-                className={`segmented-btn tabular ${thresholdKm === km ? 'active' : ''}`}
-                onClick={() => onChangeThresholdKm(km)}
-              >
-                {km}km+
-              </button>
-            ))}
-          </div>
         </div>
       </div>
     </div>

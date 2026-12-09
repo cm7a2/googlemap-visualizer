@@ -1508,3 +1508,527 @@ function buildMonthlyBuckets(
   }
   return buckets;
 }
+
+export const JAPAN_REGIONS: ReadonlyArray<{
+  id: string;
+  label: string;
+  prefectures: readonly string[];
+}> = [
+  {
+    id: 'hokkaido-tohoku',
+    label: '北海道・東北',
+    prefectures: ['北海道', '青森県', '岩手県', '宮城県', '秋田県', '山形県', '福島県'],
+  },
+  {
+    id: 'kanto',
+    label: '関東',
+    prefectures: ['茨城県', '栃木県', '群馬県', '埼玉県', '千葉県', '東京都', '神奈川県'],
+  },
+  {
+    id: 'chubu',
+    label: '中部',
+    prefectures: [
+      '新潟県',
+      '富山県',
+      '石川県',
+      '福井県',
+      '山梨県',
+      '長野県',
+      '岐阜県',
+      '静岡県',
+      '愛知県',
+    ],
+  },
+  {
+    id: 'kinki',
+    label: '近畿',
+    prefectures: ['三重県', '滋賀県', '京都府', '大阪府', '兵庫県', '奈良県', '和歌山県'],
+  },
+  {
+    id: 'chugoku',
+    label: '中国',
+    prefectures: ['鳥取県', '島根県', '岡山県', '広島県', '山口県'],
+  },
+  {
+    id: 'shikoku',
+    label: '四国',
+    prefectures: ['徳島県', '香川県', '愛媛県', '高知県'],
+  },
+  {
+    id: 'kyushu-okinawa',
+    label: '九州・沖縄',
+    prefectures: [
+      '福岡県',
+      '佐賀県',
+      '長崎県',
+      '熊本県',
+      '大分県',
+      '宮崎県',
+      '鹿児島県',
+      '沖縄県',
+    ],
+  },
+];
+
+export const PREFECTURE_ORDER: readonly string[] = JAPAN_REGIONS.flatMap((r) => r.prefectures);
+
+const PREFECTURE_INDEX_MAP = new Map<string, number>(
+  PREFECTURE_ORDER.map((pref, idx) => [pref, idx])
+);
+
+export function getPrefectureSortIndex(prefecture: string): number {
+  return PREFECTURE_INDEX_MAP.get(prefecture) ?? 999;
+}
+
+/**
+ * Returns the number of calendar months covered by the timeline dataset within the selected period,
+ * used as the denominator for monthly averages in 'all' and 'year' views.
+ */
+export function computePeriodMonthCount(
+  data: ParsedTimelineData,
+  period: PeriodFilter
+): number {
+  if (period.mode === 'month') return 1;
+
+  if (period.mode === 'year') {
+    const months = data.availableMonthsByYear[period.year];
+    if (!months || months.length === 0) return 12;
+    const minM = Math.min(...months);
+    const maxM = Math.max(...months);
+    return Math.max(1, maxM - minM + 1);
+  }
+
+  let minYm = Infinity;
+  let maxYm = -Infinity;
+  for (const y of data.availableYears) {
+    const months = data.availableMonthsByYear[y] ?? [];
+    for (const m of months) {
+      const ym = y * 12 + (m - 1);
+      if (ym < minYm) minYm = ym;
+      if (ym > maxYm) maxYm = ym;
+    }
+  }
+  if (!Number.isFinite(minYm) || !Number.isFinite(maxYm)) return 1;
+  return Math.max(1, maxYm - minYm + 1);
+}
+
+export interface FirstTimePrefectureItem {
+  prefecture: string;
+  country: string;
+  isDomestic: boolean;
+  firstVisitDate: string;
+  tripTitle: string;
+  municipalityCount: number;
+}
+
+export interface FirstTimeMunicipalityItem {
+  code: string;
+  prefecture: string;
+  municipality: string;
+  fullLabel: string;
+  country: string;
+  isDomestic: boolean;
+  firstVisitDate: string;
+  tripTitle: string;
+}
+
+export interface FirstTimeMunicipalityGroup {
+  prefecture: string;
+  isDomestic: boolean;
+  items: FirstTimeMunicipalityItem[];
+}
+
+export interface FirstTimeVisitsSummary {
+  prefectures: FirstTimePrefectureItem[];
+  municipalityGroups: FirstTimeMunicipalityGroup[];
+  totalMunicipalityCount: number;
+}
+
+function dateMatchesPeriod(ymd: string, period: PeriodFilter): boolean {
+  if (period.mode === 'all') return true;
+  if (period.mode === 'year') return ymd.startsWith(String(period.year));
+  const ym = `${period.year}-${String(period.month).padStart(2, '0')}`;
+  return ymd.startsWith(ym);
+}
+
+/**
+ * Finds prefectures and municipalities whose earliest outing visit across all history falls inside
+ * the selected period (and appears in the currently scoped trips).
+ * Results are sorted in official JIS prefecture order (北海道 -> 沖縄県, then overseas),
+ * with municipalities cleanly grouped under each prefecture.
+ */
+export function computeFirstTimeVisits(
+  allTrips: DetectedTrip[],
+  scopedTrips: DetectedTrip[],
+  period: PeriodFilter
+): FirstTimeVisitsSummary {
+  const chronological = [...allTrips].sort(
+    (a, b) => a.startMs - b.startMs || a.startDate.localeCompare(b.startDate)
+  );
+
+  const earliestPref = new Map<
+    string,
+    { date: string; tripTitle: string; country: string; isDomestic: boolean }
+  >();
+  const earliestMuni = new Map<
+    string,
+    {
+      code: string;
+      prefecture: string;
+      municipality: string;
+      fullLabel: string;
+      country: string;
+      isDomestic: boolean;
+      date: string;
+      tripTitle: string;
+    }
+  >();
+
+  const formatLocalYmd = (ms: number): string => {
+    const d = new Date(ms);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  for (const trip of chronological) {
+    for (const m of trip.municipalities) {
+      let minStayMs = Infinity;
+      for (const s of m.stays) {
+        if (s.startMs < minStayMs) minStayMs = s.startMs;
+      }
+      const visitDate = Number.isFinite(minStayMs) ? formatLocalYmd(minStayMs) : trip.startDate;
+      const prefKey = m.isDomestic ? m.prefecture : m.country;
+      const prevPref = earliestPref.get(prefKey);
+      if (!prevPref || visitDate < prevPref.date) {
+        earliestPref.set(prefKey, {
+          date: visitDate,
+          tripTitle: trip.title,
+          country: m.country,
+          isDomestic: m.isDomestic,
+        });
+      }
+
+      const prevMuni = earliestMuni.get(m.code);
+      if (!prevMuni || visitDate < prevMuni.date) {
+        earliestMuni.set(m.code, {
+          code: m.code,
+          prefecture: m.isDomestic ? m.prefecture : m.country,
+          municipality: m.municipality,
+          fullLabel: m.fullLabel,
+          country: m.country,
+          isDomestic: m.isDomestic,
+          date: visitDate,
+          tripTitle: trip.title,
+        });
+      }
+    }
+  }
+
+  // Only include prefectures / municipalities present in the active scopedTrips
+  const scopedPrefKeys = new Set<string>();
+  const scopedMuniCodes = new Set<string>();
+  const scopedMuniCountByPref = new Map<string, Set<string>>();
+
+  for (const trip of scopedTrips) {
+    for (const m of trip.municipalities) {
+      const prefKey = m.isDomestic ? m.prefecture : m.country;
+      scopedPrefKeys.add(prefKey);
+      scopedMuniCodes.add(m.code);
+      let set = scopedMuniCountByPref.get(prefKey);
+      if (!set) {
+        set = new Set<string>();
+        scopedMuniCountByPref.set(prefKey, set);
+      }
+      set.add(m.code);
+    }
+  }
+
+  const prefectures: FirstTimePrefectureItem[] = [];
+  for (const [prefKey, info] of earliestPref.entries()) {
+    if (!scopedPrefKeys.has(prefKey)) continue;
+    if (!dateMatchesPeriod(info.date, period)) continue;
+    prefectures.push({
+      prefecture: prefKey,
+      country: info.country,
+      isDomestic: info.isDomestic,
+      firstVisitDate: info.date,
+      tripTitle: info.tripTitle,
+      municipalityCount: scopedMuniCountByPref.get(prefKey)?.size ?? 0,
+    });
+  }
+
+  prefectures.sort((a, b) => {
+    if (a.isDomestic !== b.isDomestic) return a.isDomestic ? -1 : 1;
+    const pa = getPrefectureSortIndex(a.prefecture);
+    const pb = getPrefectureSortIndex(b.prefecture);
+    if (pa !== pb) return pa - pb;
+    return a.firstVisitDate.localeCompare(b.firstVisitDate) || a.prefecture.localeCompare(b.prefecture, 'ja');
+  });
+
+  const groupsMap = new Map<string, FirstTimeMunicipalityGroup>();
+  let totalMunicipalityCount = 0;
+
+  for (const [code, info] of earliestMuni.entries()) {
+    if (!scopedMuniCodes.has(code)) continue;
+    if (!dateMatchesPeriod(info.date, period)) continue;
+    totalMunicipalityCount += 1;
+
+    let group = groupsMap.get(info.prefecture);
+    if (!group) {
+      group = {
+        prefecture: info.prefecture,
+        isDomestic: info.isDomestic,
+        items: [],
+      };
+      groupsMap.set(info.prefecture, group);
+    }
+    group.items.push({
+      code: info.code,
+      prefecture: info.prefecture,
+      municipality: info.municipality,
+      fullLabel: info.fullLabel,
+      country: info.country,
+      isDomestic: info.isDomestic,
+      firstVisitDate: info.date,
+      tripTitle: info.tripTitle,
+    });
+  }
+
+  const municipalityGroups = Array.from(groupsMap.values())
+    .map((group) => ({
+      ...group,
+      items: group.items.sort(
+        (a, b) =>
+          a.code.localeCompare(b.code) ||
+          a.municipality.localeCompare(b.municipality, 'ja')
+      ),
+    }))
+    .sort((a, b) => {
+      if (a.isDomestic !== b.isDomestic) return a.isDomestic ? -1 : 1;
+      const pa = getPrefectureSortIndex(a.prefecture);
+      const pb = getPrefectureSortIndex(b.prefecture);
+      if (pa !== pb) return pa - pb;
+      return a.prefecture.localeCompare(b.prefecture, 'ja');
+    });
+
+  return {
+    prefectures,
+    municipalityGroups,
+    totalMunicipalityCount,
+  };
+}
+
+export interface RegionalProgressItem {
+  id: string;
+  label: string;
+  visitedCount: number;
+  totalCount: number;
+  visitedPrefectures: string[];
+}
+
+export interface WeekdayOutingBucket {
+  dow: number; // 1=Mon..6=Sat, 0=Sun
+  label: string;
+  isWeekend: boolean;
+  count: number;
+}
+
+export interface SeasonOutingBucket {
+  id: 'spring' | 'summer' | 'autumn' | 'winter';
+  label: string;
+  monthsLabel: string;
+  count: number;
+  days: number;
+  distanceKm: number;
+}
+
+export interface SummaryInsights {
+  totalNights: number;
+  overnightCount: number;
+  dayTripCount: number;
+  avgTripDistanceKm: number;
+  avgTripDays: number;
+  farthestTrip: DetectedTrip | null;
+  longestDaysTrip: DetectedTrip | null;
+  longestDistanceTrip: DetectedTrip | null;
+  regions: RegionalProgressItem[];
+  weekdays: WeekdayOutingBucket[];
+  seasons: SeasonOutingBucket[];
+}
+
+/**
+ * Computes rich travel insights (records, overnight ratio, regional prefecture coverage,
+ * departure day-of-week distribution, and seasonal breakdown) from the active outings.
+ */
+export function computeSummaryInsights(
+  scopedTrips: DetectedTrip[],
+  visitedDomesticPrefectures: string[]
+): SummaryInsights {
+  let totalNights = 0;
+  let overnightCount = 0;
+  let totalTripDistanceKm = 0;
+  let totalTripDays = 0;
+
+  let farthestTrip: DetectedTrip | null = null;
+  let longestDaysTrip: DetectedTrip | null = null;
+  let longestDistanceTrip: DetectedTrip | null = null;
+
+  const dowCounts = [0, 0, 0, 0, 0, 0, 0];
+  const seasonMap: Record<SeasonOutingBucket['id'], SeasonOutingBucket> = {
+    spring: { id: 'spring', label: '春', monthsLabel: '3〜5月', count: 0, days: 0, distanceKm: 0 },
+    summer: { id: 'summer', label: '夏', monthsLabel: '6〜8月', count: 0, days: 0, distanceKm: 0 },
+    autumn: { id: 'autumn', label: '秋', monthsLabel: '9〜11月', count: 0, days: 0, distanceKm: 0 },
+    winter: { id: 'winter', label: '冬', monthsLabel: '12〜2月', count: 0, days: 0, distanceKm: 0 },
+  };
+
+  for (const trip of scopedTrips) {
+    const isOvernight = trip.nights > 0 || trip.municipalities.some((m) => m.isOvernight);
+    if (isOvernight) overnightCount += 1;
+    totalNights += trip.nights;
+    totalTripDistanceKm += trip.totalMoveDistanceKm;
+    totalTripDays += trip.days;
+
+    if (!farthestTrip || trip.maxDistanceFromHomeKm > farthestTrip.maxDistanceFromHomeKm) {
+      farthestTrip = trip;
+    }
+    if (
+      !longestDaysTrip ||
+      trip.days > longestDaysTrip.days ||
+      (trip.days === longestDaysTrip.days && trip.nights > longestDaysTrip.nights)
+    ) {
+      longestDaysTrip = trip;
+    }
+    if (
+      !longestDistanceTrip ||
+      trip.totalMoveDistanceKm > longestDistanceTrip.totalMoveDistanceKm
+    ) {
+      longestDistanceTrip = trip;
+    }
+
+    const dow = getLocalDayOfWeek(trip.startDate);
+    if (dow >= 0 && dow <= 6) {
+      dowCounts[dow] += 1;
+    }
+
+    const month = Number(trip.startDate.slice(5, 7));
+    const sId: SeasonOutingBucket['id'] =
+      month >= 3 && month <= 5
+        ? 'spring'
+        : month >= 6 && month <= 8
+          ? 'summer'
+          : month >= 9 && month <= 11
+            ? 'autumn'
+            : 'winter';
+    seasonMap[sId].count += 1;
+    seasonMap[sId].days += trip.days;
+    seasonMap[sId].distanceKm += trip.totalMoveDistanceKm;
+  }
+
+  const visitedSet = new Set(visitedDomesticPrefectures);
+  const regions: RegionalProgressItem[] = JAPAN_REGIONS.map((region) => {
+    const visitedPrefectures = region.prefectures.filter((p) => visitedSet.has(p));
+    return {
+      id: region.id,
+      label: region.label,
+      visitedCount: visitedPrefectures.length,
+      totalCount: region.prefectures.length,
+      visitedPrefectures,
+    };
+  });
+
+  const dowOrder: Array<{ dow: number; label: string; isWeekend: boolean }> = [
+    { dow: 1, label: '月', isWeekend: false },
+    { dow: 2, label: '火', isWeekend: false },
+    { dow: 3, label: '水', isWeekend: false },
+    { dow: 4, label: '木', isWeekend: false },
+    { dow: 5, label: '金', isWeekend: false },
+    { dow: 6, label: '土', isWeekend: true },
+    { dow: 0, label: '日', isWeekend: true },
+  ];
+
+  const weekdays: WeekdayOutingBucket[] = dowOrder.map((d) => ({
+    ...d,
+    count: dowCounts[d.dow],
+  }));
+
+  const count = scopedTrips.length;
+  return {
+    totalNights,
+    overnightCount,
+    dayTripCount: Math.max(0, count - overnightCount),
+    avgTripDistanceKm: count > 0 ? totalTripDistanceKm / count : 0,
+    avgTripDays: count > 0 ? totalTripDays / count : 0,
+    farthestTrip,
+    longestDaysTrip,
+    longestDistanceTrip,
+    regions,
+    weekdays,
+    seasons: [seasonMap.spring, seasonMap.summer, seasonMap.autumn, seasonMap.winter],
+  };
+}
+
+export interface FrequentStayCandidate extends LatLng {
+  id: string;
+  areaLabel: string;
+  visitDays: number;
+  totalDurationMin: number;
+  weekdayRatio: number;
+  hint: string;
+}
+
+/**
+ * Extracts top frequent stay clusters from the user's timeline so they can pick their
+ * real Home or Workplace location with a single click in the Settings tab.
+ */
+export function extractFrequentStayCandidates(
+  data: ParsedTimelineData,
+  limit = 10
+): FrequentStayCandidate[] {
+  const candidates: FrequentStayCandidate[] = [];
+  const isDuplicate = (pt: LatLng) => candidates.some((c) => haversineKm(c, pt) < 0.6);
+
+  // Include explicit frequentPlaces (HOME/WORK) first
+  for (const fp of data.frequentPlaces) {
+    if (isDuplicate(fp)) continue;
+    const area = lookupMunicipality(fp.lat, fp.lng);
+    candidates.push({
+      id: `fp:${fp.lat.toFixed(4)},${fp.lng.toFixed(4)}`,
+      lat: fp.lat,
+      lng: fp.lng,
+      areaLabel: area.fullLabel,
+      visitDays: 0,
+      totalDurationMin: 0,
+      weekdayRatio: 0,
+      hint: fp.semanticType === 'home' ? 'タイムライン登録（自宅）' : fp.semanticType === 'work' ? 'タイムライン登録（職場）' : 'タイムライン頻出地点',
+    });
+  }
+
+  const clusters = clusterVisits(
+    data.visits.filter((v) => v.durationMin >= MIN_STAY_DURATION_MIN),
+    0.5
+  );
+
+  for (const c of clusters) {
+    if (candidates.length >= limit) break;
+    if (isDuplicate(c)) continue;
+    const area = lookupMunicipality(c.lat, c.lng);
+    const totalDays = c.allDates.size;
+    const weekdayRatio = totalDays > 0 ? c.weekdayDates.size / totalDays : 0;
+    const hours = Math.round(c.totalDurationMin / 60);
+    candidates.push({
+      id: `cl:${c.lat.toFixed(4)},${c.lng.toFixed(4)}`,
+      lat: c.lat,
+      lng: c.lng,
+      areaLabel: area.fullLabel,
+      visitDays: totalDays,
+      totalDurationMin: c.totalDurationMin,
+      weekdayRatio,
+      hint: `${totalDays}日 · 計${hours.toLocaleString('ja-JP')}時間`,
+    });
+  }
+
+  return candidates.slice(0, limit);
+}
+

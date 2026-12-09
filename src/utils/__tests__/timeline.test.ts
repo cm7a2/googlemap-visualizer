@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { OUTING_THRESHOLDS_KM, TRANSPORT_META } from '../../types/timeline';
 import {
+  JAPAN_REGIONS,
   aggregateMunicipalities,
   aggregateOutingAreas,
+  computeFirstTimeVisits,
+  computePeriodMonthCount,
+  computeSummaryInsights,
   computeTimelineAnalytics,
   detectAllTrips,
   detectHomeBase,
   detectWorkBases,
+  extractFrequentStayCandidates,
+  getPrefectureSortIndex,
 } from '../analytics';
 import {
   buildCinemaCameraPlan,
@@ -19,7 +25,11 @@ import {
   resolveVisibleCalloutOverlaps,
 } from '../cinemaCanvasRenderer';
 import { haversineKm, parseLatLng } from '../geo';
-import { getMunicipalityBounds, lookupMunicipality } from '../municipalityLookup';
+import {
+  getMunicipalityBounds,
+  lookupMunicipality,
+  searchMunicipalities,
+} from '../municipalityLookup';
 import {
   buildDistanceCircleGeoJson,
   buildOutingRouteTrack,
@@ -1039,4 +1049,123 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     expect(formatDistanceScaleComparison(4500)).toContain('日本列島');
     expect(formatDistanceScaleComparison(25000)).toContain('地球');
   });
+
+  it('computes monthly-average denominators, JIS-sorted first-time prefectures/municipalities, summary insights, and settings location search', () => {
+    // 1. All 7 Japan regions cover exact 47 prefectures
+    const totalPrefCount = JAPAN_REGIONS.reduce((sum, r) => sum + r.prefectures.length, 0);
+    expect(totalPrefCount).toBe(47);
+
+    // 2. Offline Japanese municipality search for Settings location picker
+    const shibuya = searchMunicipalities('渋谷区');
+    expect(shibuya.some((m) => m.prefecture === '東京都' && m.municipality === '渋谷区')).toBe(true);
+    const sapporo = searchMunicipalities('札幌');
+    expect(sapporo.some((m) => m.prefecture === '北海道' && m.municipality === '札幌市')).toBe(true);
+
+    // 3. Synthetic multi-year dataset: 2024 visits 京都府 京都市 & 神奈川県 鎌倉市;
+    //    2025 revisits 神奈川県 鎌倉市 (repeat!) and first-visits 沖縄県 那覇市 + 北海道 札幌市 + 神奈川県 箱根町 (new muni in repeat pref!)
+    const entries = [
+      // Home in Tokyo Setagaya across 2024-01..2025-06
+      {
+        startTime: '2024-01-05T22:00:00+09:00',
+        endTime: '2024-01-06T07:30:00+09:00',
+        visit: { hierarchyLevel: '0', topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.6466,139.6532' } },
+      },
+      {
+        startTime: '2024-05-10T10:00:00+09:00',
+        endTime: '2024-05-10T15:00:00+09:00',
+        visit: { hierarchyLevel: '0', topCandidate: { placeLocation: 'geo:35.3192,139.5467' } }, // 神奈川県 鎌倉市
+      },
+      {
+        startTime: '2024-11-02T11:00:00+09:00',
+        endTime: '2024-11-03T10:00:00+09:00',
+        visit: { hierarchyLevel: '0', topCandidate: { placeLocation: 'geo:35.0116,135.7681' } }, // 京都府 京都市
+      },
+      {
+        startTime: '2025-01-05T22:00:00+09:00',
+        endTime: '2025-01-06T07:30:00+09:00',
+        visit: { hierarchyLevel: '0', topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.6466,139.6532' } },
+      },
+      // 2025-03: Repeat visit to 鎌倉市 + first visit to 箱根町 (same 神奈川県)
+      {
+        startTime: '2025-03-15T10:00:00+09:00',
+        endTime: '2025-03-15T12:30:00+09:00',
+        visit: { hierarchyLevel: '0', topCandidate: { placeLocation: 'geo:35.3192,139.5467' } }, // 神奈川県 鎌倉市 (repeat)
+      },
+      {
+        startTime: '2025-03-15T14:00:00+09:00',
+        endTime: '2025-03-15T17:00:00+09:00',
+        visit: { hierarchyLevel: '0', topCandidate: { placeLocation: 'geo:35.2040,139.0250' } }, // 神奈川県 箱根町 (new muni)
+      },
+      // 2025-05: First visit to 沖縄県 那覇市 (southernmost)
+      {
+        startTime: '2025-05-03T12:00:00+09:00',
+        endTime: '2025-05-04T11:00:00+09:00',
+        visit: { hierarchyLevel: '0', topCandidate: { placeLocation: 'geo:26.2124,127.6809' } },
+      },
+      // 2025-06: First visit to 北海道 札幌市 (northernmost)
+      {
+        startTime: '2025-06-14T11:00:00+09:00',
+        endTime: '2025-06-15T10:00:00+09:00',
+        visit: { hierarchyLevel: '0', topCandidate: { placeLocation: 'geo:43.0618,141.3545' } },
+      },
+    ];
+
+    const parsed = parseTimelineFiles([{ name: 'first_visit.json', data: entries }]);
+    const home = detectHomeBase(parsed);
+    const all30 = detectAllTrips(parsed, home, 30, {});
+
+    // Period month count: 2025 spans Jan..Jun -> 6 months; all spans 2024-01..2025-06 -> 18 months
+    expect(computePeriodMonthCount(parsed, { mode: 'year', year: 2025, month: 1 })).toBe(6);
+    expect(computePeriodMonthCount(parsed, { mode: 'all', year: 2025, month: 1 })).toBe(18);
+    expect(computePeriodMonthCount(parsed, { mode: 'month', year: 2025, month: 6 })).toBe(1);
+
+    const analytics2025 = computeTimelineAnalytics(
+      parsed,
+      { mode: 'year', year: 2025, month: 1 },
+      home,
+      all30,
+      {}
+    );
+    const first2025 = computeFirstTimeVisits(
+      all30,
+      analytics2025.trips,
+      { mode: 'year', year: 2025, month: 1 }
+    );
+
+    // 神奈川県 was already visited in 2024, so only 北海道 and 沖縄県 are first-time prefectures in 2025,
+    // sorted North -> South (北海道 before 沖縄県)!
+    expect(first2025.prefectures.map((p) => p.prefecture)).toEqual(['北海道', '沖縄県']);
+
+    // Municipalities: 鎌倉市 is excluded (repeat from 2024), while 箱根町 (new muni in 神奈川県),
+    // 札幌市 (北海道), and 那覇市 (沖縄県) are included and grouped in North -> South prefecture order!
+    expect(first2025.municipalityGroups.map((g) => g.prefecture)).toEqual([
+      '北海道',
+      '神奈川県',
+      '沖縄県',
+    ]);
+    const kGroup = first2025.municipalityGroups.find((g) => g.prefecture === '神奈川県')!;
+    expect(kGroup.items.map((m) => m.municipality)).toEqual(['箱根町']);
+    expect(getPrefectureSortIndex('北海道')).toBeLessThan(getPrefectureSortIndex('神奈川県'));
+    expect(getPrefectureSortIndex('神奈川県')).toBeLessThan(getPrefectureSortIndex('沖縄県'));
+
+    // Summary insights
+    const areas2025 = aggregateOutingAreas(analytics2025.trips);
+    const insights = computeSummaryInsights(
+      analytics2025.trips,
+      areas2025.prefectures.map((p) => p.prefecture)
+    );
+    expect(insights.overnightCount).toBe(2);
+    expect(insights.dayTripCount).toBe(1);
+    expect(insights.farthestTrip?.prefectures).toContain('沖縄県');
+    expect(insights.regions.find((r) => r.id === 'hokkaido-tohoku')?.visitedCount).toBe(1);
+    expect(insights.regions.find((r) => r.id === 'kyushu-okinawa')?.visitedCount).toBe(1);
+    expect(insights.weekdays.reduce((s, w) => s + w.count, 0)).toBe(analytics2025.trips.length);
+    expect(insights.seasons.reduce((s, b) => s + b.count, 0)).toBe(analytics2025.trips.length);
+
+    // Frequent stay candidates for Settings picker
+    const candidates = extractFrequentStayCandidates(parsed, 5);
+    expect(candidates.length).toBeGreaterThanOrEqual(2);
+    expect(candidates.some((c) => c.areaLabel.includes('世田谷区'))).toBe(true);
+  });
 });
+
