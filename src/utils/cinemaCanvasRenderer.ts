@@ -118,7 +118,7 @@ export function computeStableCalloutPlacements<
         b.stop.durationMin - a.stop.durationMin ||
         a.stop.code.localeCompare(b.stop.code)
     )
-    .slice(0, 36);
+    .slice(0, 96);
 
   if (visibleStops.length === 0) return [];
 
@@ -356,7 +356,7 @@ export function resolveVisibleCalloutOverlaps<
       continue;
     }
 
-    // Try clean deterministic nudges around the base box
+    // Try clean deterministic nudges around the base box so clustered same-city spots still show cleanly
     const stepY = base.h + 5 * s;
     const stepX = base.w + 8 * s;
     const offsets: Array<[number, number]> = [
@@ -366,10 +366,22 @@ export function resolveVisibleCalloutOverlaps<
       [stepX * 0.65, 0],
       [0, -stepY * 2],
       [0, stepY * 2],
+      [-stepX * 0.65, -stepY],
+      [stepX * 0.65, -stepY],
+      [-stepX * 0.65, stepY],
+      [stepX * 0.65, stepY],
       [-stepX, -stepY],
       [stepX, -stepY],
       [-stepX, stepY],
       [stepX, stepY],
+      [-stepX * 1.15, 0],
+      [stepX * 1.15, 0],
+      [0, -stepY * 3],
+      [0, stepY * 3],
+      [-stepX * 0.65, -stepY * 2],
+      [stepX * 0.65, -stepY * 2],
+      [-stepX * 0.65, stepY * 2],
+      [stepX * 0.65, stepY * 2],
     ];
 
     let cleanBox: CalloutBox | null = null;

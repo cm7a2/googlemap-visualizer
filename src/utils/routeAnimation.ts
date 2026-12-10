@@ -504,14 +504,46 @@ function extractRawLegsForTrip(
   const subDiv = compactMode ? 3 : 8;
   const maxCtrl = compactMode ? 20 : 60;
   const arcSteps = compactMode ? 26 : 52;
+  const minLegKm = compactMode ? 0.3 : 0.15;
 
-  const rawLegs: RawLeg[] = [];
+  const buildBridgeLeg = (
+    from: LatLng,
+    to: LatLng,
+    startMs: number,
+    endMs: number,
+    fallbackMode?: TransportMode
+  ): RawLeg | null => {
+    const km = haversineKm(from, to);
+    if (km < minLegKm) return null;
+    const isFlight = km > 450;
+    const mode: TransportMode = isFlight
+      ? 'flight'
+      : fallbackMode ?? (km < 2.5 ? 'walk' : 'car');
+    return {
+      coords: isFlight
+        ? buildCurvedArc(from, to, arcSteps)
+        : smoothPolylineCatmullRom(
+            [
+              [from.lng, from.lat],
+              [to.lng, to.lat],
+            ],
+            subDiv,
+            maxCtrl
+          ),
+      startMs,
+      endMs: Math.max(endMs, startMs + 60_000),
+      mode,
+      outingTitle: trip.title,
+    };
+  };
+
+  let rawLegs: RawLeg[] = [];
   const sortedActs = dedupeAndCleanActivities(trip.activities);
 
   for (const act of sortedActs) {
     if (!act.start || !act.end) continue;
     const directKm = haversineKm(act.start, act.end);
-    if (directKm < 0.3 && (!act.waypoints || act.waypoints.length < 2)) continue;
+    if (directKm < minLegKm && (!act.waypoints || act.waypoints.length < 2)) continue;
 
     let coords: [number, number][];
     if (act.mode === 'flight') {
@@ -552,8 +584,8 @@ function extractRawLegsForTrip(
   }
 
   // Fallback for visits-only exports
+  const sortedVisits = [...trip.visits].sort((a, b) => a.startMs - b.startMs);
   if (rawLegs.length === 0) {
-    const sortedVisits = [...trip.visits].sort((a, b) => a.startMs - b.startMs);
     const seq: Array<{ lat: number; lng: number; timeMs: number }> = [];
     if (homeBase) {
       seq.push({ lat: homeBase.lat, lng: homeBase.lng, timeMs: trip.startMs - 3_600_000 });
@@ -568,66 +600,174 @@ function extractRawLegsForTrip(
     for (let i = 0; i < seq.length - 1; i++) {
       const a = seq[i];
       const b = seq[i + 1];
-      const km = haversineKm(a, b);
-      if (km < 0.3) continue;
-      const isFlight = km > 450;
-      rawLegs.push({
-        coords: isFlight
-          ? buildCurvedArc(a, b, arcSteps)
-          : smoothPolylineCatmullRom(
-              [
-                [a.lng, a.lat],
-                [b.lng, b.lat],
-              ],
-              subDiv,
-              maxCtrl
-            ),
-        startMs: a.timeMs,
-        endMs: Math.max(b.timeMs, a.timeMs + 60_000),
-        mode: isFlight ? 'flight' : 'car',
-        outingTitle: trip.title,
-      });
+      const leg = buildBridgeLeg(a, b, a.timeMs, b.timeMs);
+      if (leg) rawLegs.push(leg);
     }
-  } else if (homeBase) {
-    const firstPt = rawLegs[0].coords[0];
-    const distStart = haversineKm(homeBase, { lat: firstPt[1], lng: firstPt[0] });
-    if (distStart >= 2 && distStart <= 800) {
-      const isFlight = distStart > 450;
-      rawLegs.unshift({
-        coords: isFlight
-          ? buildCurvedArc(homeBase, { lat: firstPt[1], lng: firstPt[0] }, 44)
-          : smoothPolylineCatmullRom([
-              [homeBase.lng, homeBase.lat],
-              [firstPt[0], firstPt[1]],
-            ]),
-        startMs: rawLegs[0].startMs - 30 * 60_000,
-        endMs: rawLegs[0].startMs,
-        mode: isFlight ? 'flight' : 'train',
-        outingTitle: trip.title,
-      });
+  } else {
+    // Ensure EVERY stayed visit in trip.visits is reached by the route line even when
+    // Google Timeline omitted local transit/walk activities between itinerary spots!
+    const isVisitCovered = (v: LatLng & { startMs: number; endMs: number }, legs: RawLeg[]) => {
+      const winStart = v.startMs - 45 * 60_000;
+      const winEnd = v.endMs + 45 * 60_000;
+      for (const leg of legs) {
+        if (leg.endMs < winStart || leg.startMs > winEnd) continue;
+        for (let i = 0; i < leg.coords.length; i++) {
+          const [lng, lat] = leg.coords[i];
+          if (haversineKm(v, { lat, lng }) <= 0.45) return true;
+        }
+      }
+      return false;
+    };
+
+    const uncovered = sortedVisits.filter((v) => !isVisitCovered(v, rawLegs));
+    if (uncovered.length > 0) {
+      const beforeFirst: typeof sortedVisits = [];
+      const betweenBuckets: Array<typeof sortedVisits> = Array.from(
+        { length: Math.max(0, rawLegs.length - 1) },
+        () => []
+      );
+      const afterLast: typeof sortedVisits = [];
+      const firstStartMs = rawLegs[0].startMs;
+      const lastEndMs = rawLegs[rawLegs.length - 1].endMs;
+
+      for (const v of uncovered) {
+        const midMs = (v.startMs + v.endMs) * 0.5;
+        if (v.endMs <= firstStartMs + 15 * 60_000 || midMs < firstStartMs) {
+          beforeFirst.push(v);
+          continue;
+        }
+        if (v.startMs >= lastEndMs - 15 * 60_000 || midMs > lastEndMs) {
+          afterLast.push(v);
+          continue;
+        }
+        let placed = false;
+        for (let i = 0; i < rawLegs.length - 1; i++) {
+          if (
+            midMs >= rawLegs[i].endMs - 15 * 60_000 &&
+            midMs <= rawLegs[i + 1].startMs + 15 * 60_000
+          ) {
+            betweenBuckets[i].push(v);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed && rawLegs.length > 1) {
+          // Find nearest chronological boundary between consecutive legs
+          let bestIdx = 0;
+          let bestGap = Infinity;
+          for (let i = 0; i < rawLegs.length - 1; i++) {
+            const boundaryMs = (rawLegs[i].endMs + rawLegs[i + 1].startMs) * 0.5;
+            const gap = Math.abs(midMs - boundaryMs);
+            if (gap < bestGap) {
+              bestGap = gap;
+              bestIdx = i;
+            }
+          }
+          betweenBuckets[bestIdx].push(v);
+        } else if (!placed) {
+          afterLast.push(v);
+        }
+      }
+
+      const withVisits: RawLeg[] = [];
+      // 1. Prepend early uncovered visits before the first activity
+      if (beforeFirst.length > 0) {
+        const firstCoord = rawLegs[0].coords[0];
+        const firstDest: LatLng = { lat: firstCoord[1], lng: firstCoord[0] };
+        for (let i = 0; i < beforeFirst.length; i++) {
+          const curr = beforeFirst[i];
+          const nextPt: LatLng = i + 1 < beforeFirst.length ? beforeFirst[i + 1] : firstDest;
+          const nextMs = i + 1 < beforeFirst.length ? beforeFirst[i + 1].startMs : rawLegs[0].startMs;
+          const leg = buildBridgeLeg(curr, nextPt, curr.endMs, nextMs);
+          if (leg) withVisits.push(leg);
+        }
+      }
+
+      // 2. Interleave existing legs with any uncovered visits occurring in gaps between them
+      for (let i = 0; i < rawLegs.length; i++) {
+        withVisits.push(rawLegs[i]);
+        const bucket = betweenBuckets[i];
+        if (bucket && bucket.length > 0) {
+          const prevEnd = rawLegs[i].coords[rawLegs[i].coords.length - 1];
+          const nextStart = rawLegs[i + 1].coords[0];
+          let cursorPt: LatLng = { lat: prevEnd[1], lng: prevEnd[0] };
+          let cursorMs = rawLegs[i].endMs;
+
+          for (const v of bucket) {
+            const toVisit = buildBridgeLeg(cursorPt, v, cursorMs, v.startMs);
+            if (toVisit) withVisits.push(toVisit);
+            cursorPt = { lat: v.lat, lng: v.lng };
+            cursorMs = Math.max(v.endMs, cursorMs + 60_000);
+          }
+          const toNext = buildBridgeLeg(
+            cursorPt,
+            { lat: nextStart[1], lng: nextStart[0] },
+            cursorMs,
+            rawLegs[i + 1].startMs
+          );
+          if (toNext) withVisits.push(toNext);
+        }
+      }
+
+      // 3. Append late uncovered visits after the last activity
+      if (afterLast.length > 0) {
+        const lastLeg = withVisits[withVisits.length - 1];
+        const lastCoord = lastLeg.coords[lastLeg.coords.length - 1];
+        let cursorPt: LatLng = { lat: lastCoord[1], lng: lastCoord[0] };
+        let cursorMs = lastLeg.endMs;
+        for (const v of afterLast) {
+          const toVisit = buildBridgeLeg(cursorPt, v, cursorMs, v.startMs);
+          if (toVisit) withVisits.push(toVisit);
+          cursorPt = { lat: v.lat, lng: v.lng };
+          cursorMs = Math.max(v.endMs, cursorMs + 60_000);
+        }
+      }
+
+      rawLegs = withVisits;
     }
 
-    const lastLeg = rawLegs[rawLegs.length - 1];
-    const lastPt = lastLeg.coords[lastLeg.coords.length - 1];
-    const distEnd = haversineKm(homeBase, { lat: lastPt[1], lng: lastPt[0] });
-    if (distEnd >= 2 && distEnd <= 800) {
-      const isFlight = distEnd > 450;
-      rawLegs.push({
-        coords: isFlight
-          ? buildCurvedArc({ lat: lastPt[1], lng: lastPt[0] }, homeBase, 44)
-          : smoothPolylineCatmullRom([
-              [lastPt[0], lastPt[1]],
-              [homeBase.lng, homeBase.lat],
-            ]),
-        startMs: lastLeg.endMs,
-        endMs: lastLeg.endMs + 30 * 60_000,
-        mode: isFlight ? 'flight' : 'train',
-        outingTitle: trip.title,
-      });
+    if (homeBase && rawLegs.length > 0) {
+      const firstPt = rawLegs[0].coords[0];
+      const distStart = haversineKm(homeBase, { lat: firstPt[1], lng: firstPt[0] });
+      if (distStart >= 2 && distStart <= 800) {
+        const isFlight = distStart > 450;
+        rawLegs.unshift({
+          coords: isFlight
+            ? buildCurvedArc(homeBase, { lat: firstPt[1], lng: firstPt[0] }, 44)
+            : smoothPolylineCatmullRom([
+                [homeBase.lng, homeBase.lat],
+                [firstPt[0], firstPt[1]],
+              ]),
+          startMs: rawLegs[0].startMs - 30 * 60_000,
+          endMs: rawLegs[0].startMs,
+          mode: isFlight ? 'flight' : 'train',
+          outingTitle: trip.title,
+        });
+      }
+
+      const lastLeg = rawLegs[rawLegs.length - 1];
+      const lastPt = lastLeg.coords[lastLeg.coords.length - 1];
+      const distEnd = haversineKm(homeBase, { lat: lastPt[1], lng: lastPt[0] });
+      if (distEnd >= 2 && distEnd <= 800) {
+        const isFlight = distEnd > 450;
+        rawLegs.push({
+          coords: isFlight
+            ? buildCurvedArc({ lat: lastPt[1], lng: lastPt[0] }, homeBase, 44)
+            : smoothPolylineCatmullRom([
+                [lastPt[0], lastPt[1]],
+                [homeBase.lng, homeBase.lat],
+              ]),
+          startMs: lastLeg.endMs,
+          endMs: lastLeg.endMs + 30 * 60_000,
+          mode: isFlight ? 'flight' : 'train',
+          outingTitle: trip.title,
+        });
+      }
     }
   }
 
   // Smoothly stitch gaps between legs so the light orb never jumps abruptly
+  const stitchGapThresholdKm = compactMode ? 1.2 : 0.45;
   const stitched: RawLeg[] = [];
   for (const leg of rawLegs) {
     const prev = stitched[stitched.length - 1];
@@ -638,7 +778,7 @@ function extractRawLegsForTrip(
         { lat: prevEnd[1], lng: prevEnd[0] },
         { lat: nextStart[1], lng: nextStart[0] }
       );
-      if (gapKm >= 1.2) {
+      if (gapKm >= stitchGapThresholdKm) {
         const isFlight = gapKm > 450;
         stitched.push({
           coords: isFlight
@@ -808,7 +948,7 @@ function finalizeTrack(
 
   const effectiveMunis =
     maskActive && homeBase
-      ? municipalities.filter((m) => haversineKm(homeBase, m.center) >= maskHomeRadiusKm)
+      ? municipalities.filter((m) => haversineKm(homeBase, m.center) >= maskHomeRadiusKm - 0.05)
       : municipalities;
   const finalMunis = effectiveMunis.length > 0 ? effectiveMunis : municipalities;
 
@@ -816,7 +956,7 @@ function finalizeTrack(
     stopMunicipalities && stopMunicipalities.length > 0 ? stopMunicipalities : municipalities;
   const effectiveStopMunis =
     maskActive && homeBase
-      ? rawStopMunis.filter((m) => haversineKm(homeBase, m.center) >= maskHomeRadiusKm)
+      ? rawStopMunis.filter((m) => haversineKm(homeBase, m.center) >= maskHomeRadiusKm - 0.05)
       : rawStopMunis;
   const finalStopMunis = effectiveStopMunis.length > 0 ? effectiveStopMunis : rawStopMunis;
 
@@ -939,6 +1079,59 @@ function computePlaceNamesSignature(stops: TrackStop[]): string {
   return hasAny ? `-pn${(hash >>> 0).toString(36)}` : '';
 }
 
+function computeStopReachCumKm(
+  center: LatLng,
+  sortedStays: TripMunicipalitySummary['stays'],
+  legs: TrackLeg[],
+  totalLengthKm: number
+): number {
+  if (legs.length === 0 || totalLengthKm <= 0) return 0;
+
+  const primaryStay = sortedStays[0];
+  let bestScore = Infinity;
+  let bestCumKm = totalLengthKm * 0.5;
+  let bestPureDist = Infinity;
+  let bestPureCumKm = totalLengthKm * 0.5;
+
+  for (const leg of legs) {
+    const legSpanMs = Math.max(1, leg.endMs - leg.startMs);
+    const legLen = Math.max(1e-6, leg.legLengthKm);
+
+    for (let i = 0; i < leg.coords.length; i++) {
+      const [lng, lat] = leg.coords[i];
+      const distKm = haversineKm(center, { lat, lng });
+      const cumKm = leg.startCumKm + leg.cumLengths[i];
+
+      if (distKm < bestPureDist) {
+        bestPureDist = distKm;
+        bestPureCumKm = cumKm;
+      }
+
+      if (primaryStay) {
+        const frac = leg.cumLengths[i] / legLen;
+        const ptMs = leg.startMs + legSpanMs * frac;
+        const graceMs = 20 * 60_000;
+        let timeGapHours = 0;
+        if (ptMs < primaryStay.startMs - graceMs) {
+          timeGapHours = (primaryStay.startMs - graceMs - ptMs) / 3_600_000;
+        } else if (ptMs > primaryStay.endMs + graceMs) {
+          timeGapHours = (ptMs - (primaryStay.endMs + graceMs)) / 3_600_000;
+        }
+        const score = distKm + timeGapHours * 18;
+        if (score < bestScore) {
+          bestScore = score;
+          bestCumKm = cumKm;
+        }
+      }
+    }
+  }
+
+  if (primaryStay && bestScore < bestPureDist + 60) {
+    return bestCumKm;
+  }
+  return bestPureCumKm;
+}
+
 function buildStopFromMuni(
   m: TripMunicipalitySummary,
   legs: TrackLeg[],
@@ -947,25 +1140,15 @@ function buildStopFromMuni(
 ): TrackStop {
   extendBounds(m.center.lng, m.center.lat);
   if (m.isDomestic) {
-    const muniBounds = getMunicipalityBounds(m.code);
+    const muniBounds = getMunicipalityBounds(m.municipalityCode ?? m.code);
     if (muniBounds) {
       extendBounds(muniBounds[0][0], muniBounds[0][1]);
       extendBounds(muniBounds[1][0], muniBounds[1][1]);
     }
   }
 
-  let bestDist = Infinity;
-  let bestCumKm = totalLengthKm * 0.5;
-  for (const leg of legs) {
-    for (let i = 0; i < leg.coords.length; i++) {
-      const [lng, lat] = leg.coords[i];
-      const d = haversineKm(m.center, { lat, lng });
-      if (d < bestDist) {
-        bestDist = d;
-        bestCumKm = leg.startCumKm + leg.cumLengths[i];
-      }
-    }
-  }
+  const sortedStays = [...m.stays].sort((a, b) => a.startMs - b.startMs);
+  const bestCumKm = computeStopReachCumKm(m.center, sortedStays, legs, totalLengthKm);
 
   const placeNames = collectRankedPlaceNames(m);
   const primaryPlaceName = placeNames[0];
@@ -981,7 +1164,7 @@ function buildStopFromMuni(
     center: m.center,
     isDomestic: m.isDomestic,
     isOvernight: m.isOvernight,
-    stays: [...m.stays].sort((a, b) => a.startMs - b.startMs),
+    stays: sortedStays,
     reachProgress: totalLengthKm > 0 ? Math.min(1, Math.max(0, bestCumKm / totalLengthKm)) : 0.5,
   };
 }
@@ -995,6 +1178,10 @@ export function buildOutingRouteTrack(
   maskHomeRadiusKm = 0
 ): AnimatedOutingTrack {
   const rawLegs = extractRawLegsForTrip(trip, homeBase);
+  const stopTargets =
+    trip.stopSpots && trip.stopSpots.length > 0
+      ? trip.stopSpots
+      : trip.stopMunicipalities ?? trip.municipalities;
   return finalizeTrack(
     trip.id,
     trip.title,
@@ -1005,7 +1192,7 @@ export function buildOutingRouteTrack(
     trip.municipalities,
     homeBase,
     maskHomeRadiusKm,
-    trip.stopMunicipalities ?? trip.municipalities
+    stopTargets
   );
 }
 
@@ -1025,6 +1212,9 @@ export function buildPeriodOutingTrack(
   const allRawLegs: RawLeg[] = [];
   const muniMap = new Map<string, TripMunicipalitySummary>();
   const stopMuniMap = new Map<string, TripMunicipalitySummary>();
+  const mergedPeriodSpots: Array<
+    TripMunicipalitySummary & { latSum: number; lngSum: number; wSum: number }
+  > = [];
 
   const mergeMuniInto = (
     target: Map<string, TripMunicipalitySummary>,
@@ -1036,8 +1226,62 @@ export function buildPeriodOutingTrack(
       existing.visitCount += m.visitCount;
       existing.isOvernight = existing.isOvernight || m.isOvernight;
       existing.stays = [...existing.stays, ...m.stays];
+      if (m.placeNames && m.placeNames.length > 0) {
+        existing.placeNames = Array.from(new Set([...(existing.placeNames ?? []), ...m.placeNames]));
+      }
     } else {
-      target.set(m.code, { ...m, stays: [...m.stays] });
+      target.set(m.code, {
+        ...m,
+        stays: [...m.stays],
+        ...(m.placeNames ? { placeNames: [...m.placeNames] } : {}),
+      });
+    }
+  };
+
+  const mergeSpotIntoPeriod = (spot: TripMunicipalitySummary) => {
+    const muniCode = spot.municipalityCode ?? spot.code;
+    const spotPrimaryName = spot.placeNames?.[0]?.trim() || undefined;
+    const weight = Math.max(15, spot.durationMin);
+
+    const existing = mergedPeriodSpots.find((b) => {
+      if ((b.municipalityCode ?? b.code) !== muniCode) return false;
+      const bCenter = { lat: b.latSum / Math.max(b.wSum, 1), lng: b.lngSum / Math.max(b.wSum, 1) };
+      const distKm = haversineKm(bCenter, spot.center);
+      const bName = b.placeNames?.[0]?.trim() || undefined;
+      if (spotPrimaryName && bName && spotPrimaryName === bName) {
+        return distKm <= 0.5;
+      }
+      const noNameConflict = !spotPrimaryName || !bName || spotPrimaryName === bName;
+      return noNameConflict && distKm <= 0.3;
+    });
+
+    if (existing) {
+      existing.durationMin += spot.durationMin;
+      existing.visitCount += spot.visitCount;
+      existing.isOvernight = existing.isOvernight || spot.isOvernight;
+      existing.stays = [...existing.stays, ...spot.stays];
+      existing.latSum += spot.center.lat * weight;
+      existing.lngSum += spot.center.lng * weight;
+      existing.wSum += weight;
+      existing.center = {
+        lat: existing.latSum / existing.wSum,
+        lng: existing.lngSum / existing.wSum,
+      };
+      if (spot.placeNames && spot.placeNames.length > 0) {
+        existing.placeNames = Array.from(
+          new Set([...(existing.placeNames ?? []), ...spot.placeNames])
+        );
+      }
+    } else {
+      mergedPeriodSpots.push({
+        ...spot,
+        municipalityCode: muniCode,
+        stays: [...spot.stays],
+        ...(spot.placeNames ? { placeNames: [...spot.placeNames] } : {}),
+        latSum: spot.center.lat * weight,
+        lngSum: spot.center.lng * weight,
+        wSum: weight,
+      });
     }
   };
 
@@ -1053,6 +1297,9 @@ export function buildPeriodOutingTrack(
     for (const m of trip.stopMunicipalities ?? trip.municipalities) {
       mergeMuniInto(stopMuniMap, m);
     }
+    for (const spot of trip.stopSpots ?? trip.stopMunicipalities ?? trip.municipalities) {
+      mergeSpotIntoPeriod(spot);
+    }
   }
 
   if (allRawLegs.length === 0) return null;
@@ -1066,6 +1313,35 @@ export function buildPeriodOutingTrack(
     (a, b) => b.durationMin - a.durationMin
   );
 
+  // Preserve per-spot pins in period tracks when spot count is readable (<= 80);
+  // gracefully collapse to municipality-level pins on massive multi-year exports.
+  let finalPeriodStops: TripMunicipalitySummary[];
+  if (mergedPeriodSpots.length > 0 && mergedPeriodSpots.length <= 80) {
+    const seqByMuni = new Map<string, number>();
+    finalPeriodStops = mergedPeriodSpots.map((s) => {
+      const muniCode = s.municipalityCode ?? s.code;
+      const seq = (seqByMuni.get(muniCode) ?? 0) + 1;
+      seqByMuni.set(muniCode, seq);
+      return {
+        code: seq === 1 ? muniCode : `${muniCode}#${seq}`,
+        municipalityCode: muniCode,
+        prefecture: s.prefecture,
+        municipality: s.municipality,
+        fullLabel: s.fullLabel,
+        country: s.country,
+        isDomestic: s.isDomestic,
+        isOvernight: s.isOvernight,
+        durationMin: s.durationMin,
+        visitCount: s.visitCount,
+        center: s.center,
+        stays: s.stays,
+        ...(s.placeNames ? { placeNames: s.placeNames } : {}),
+      };
+    });
+  } else {
+    finalPeriodStops = stopMunicipalities;
+  }
+
   return finalizeTrack(
     `period-${periodTitle}-${first.startDate}-${last.endDate}-${chronological.length}`,
     periodTitle,
@@ -1076,7 +1352,7 @@ export function buildPeriodOutingTrack(
     municipalities,
     homeBase,
     maskHomeRadiusKm,
-    stopMunicipalities
+    finalPeriodStops
   );
 }
 
@@ -1228,7 +1504,7 @@ export function sampleCinemaFrame(
     // When passing through / staying at a resolved named spot, append the spot name to the HUD area label
     let activePlaceName: string | undefined;
     const headLatLng = { lat: headPoint[1], lng: headPoint[0] };
-    let bestTimeDistKm = Infinity;
+    let bestTimeDistKm = 4.0;
     for (const stop of track.stops) {
       for (const s of stop.stays) {
         if (!s.placeName) continue;
@@ -1264,17 +1540,18 @@ export function sampleCinemaFrame(
 
   const hasTimelineT = timing !== undefined && Number.isFinite(timing.timelineT);
   const timelineT = hasTimelineT ? Math.max(0, Math.min(1, timing!.timelineT)) : 0;
-  // Guarantee every non-overnight pin & callout completely fades out before the closing overview settles!
+  // Keep every non-overnight callout at full opacity throughout active travel (<= 0.86),
+  // then fade cleanly to 0 during the closing pullback (0.86..0.935) before overview settles!
   const closingFade = hasTimelineT
-    ? timelineT <= 0.81
+    ? timelineT <= 0.86
       ? 1
-      : Math.max(0, 1 - (timelineT - 0.81) / 0.075)
-    : progress <= 0.92
+      : Math.max(0, 1 - (timelineT - 0.86) / 0.075)
+    : progress <= 0.94
       ? 1
-      : Math.max(0, 1 - (progress - 0.92) / 0.08);
+      : Math.max(0, 1 - (progress - 0.94) / 0.06);
 
   const stopStates: CinemaStopState[] = track.stops.map((stop) => {
-    const triggerAt = Math.max(0.01, stop.reachProgress - 0.012);
+    const triggerAt = Math.max(0.005, stop.reachProgress - 0.012);
     const reached = progress >= triggerAt;
     const sinceReach = progress - triggerAt;
     const rippleProgress = reached

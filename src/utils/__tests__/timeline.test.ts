@@ -1621,15 +1621,20 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     const places = aggregateOutingPlaces(trips, trips, 'all', customMap);
     expect(places.map((p) => p.placeName)).toEqual(['鶴岡八幡宮', 'お気に入りカフェ']);
 
-    // Resolved + manual names ALSO flow into trajectory animation pins, stays, and live HUD label!
+    // Resolved + manual names ALSO flow into trajectory animation pins, stays, and live HUD label —
+    // keeping every distinct spot in the same municipality as its own pin!
     const namedTrips = detectAllTrips(parsed, home, 10, customMap);
     const namedTrack = buildOutingRouteTrack(namedTrips[0], home);
-    expect(namedTrack.stops).toHaveLength(1);
+    expect(namedTrack.stops).toHaveLength(3);
+    expect(namedTrack.stops.map((s) => s.shortLabel)).toEqual([
+      '鶴岡八幡宮',
+      'お気に入りカフェ',
+      '鎌倉市',
+    ]);
     expect(namedTrack.stops[0].primaryPlaceName).toBe('鶴岡八幡宮');
-    expect(namedTrack.stops[0].shortLabel).toBe('鶴岡八幡宮');
-    expect(namedTrack.stops[0].placeNames).toEqual(['鶴岡八幡宮', 'お気に入りカフェ']);
+    expect(namedTrack.stops[1].primaryPlaceName).toBe('お気に入りカフェ');
     expect(namedTrack.stops[0].stays.some((s) => s.placeName === '鶴岡八幡宮')).toBe(true);
-    expect(namedTrack.stops[0].stays.some((s) => s.placeName === 'お気に入りカフェ')).toBe(true);
+    expect(namedTrack.stops[1].stays.some((s) => s.placeName === 'お気に入りカフェ')).toBe(true);
     const arrivalFrame = sampleCinemaFrame(namedTrack, namedTrack.stops[0].reachProgress);
     expect(arrivalFrame.currentAreaLabel).toContain('鎌倉市');
     expect(arrivalFrame.currentAreaLabel).toContain('鶴岡八幡宮');
@@ -1651,6 +1656,194 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     const imported = parseImportedPlaceNameJson(JSON.stringify({ version: 1, entries: mergedEntries }));
     expect(imported['ChIJCewJkL2LGGAR3Qmk0vCTGkg']?.name).toBe('鶴岡八幡宮');
     expect(imported['ChIJ51cu8IcbXWARiRtXIothAS4']?.source).toBe('manual');
+  });
+
+  it('displays every stay/itinerary spot from outing cards in trajectory animations (same-municipality spots, missing-activity splicing, chronological arrival, late stops)', () => {
+    // 1. Sample 2024-05 Kyoto & Osaka has 5 spots across 2 municipalities, with NO activity segment to 大阪城公園
+    const sample = buildSampleTimelineJson();
+    const parsed = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
+    const home = detectHomeBase(parsed);
+    const trips50 = detectAllTrips(parsed, home, 50, {});
+
+    const kyotoOsaka = trips50.find((t) => t.startDate === '2024-05-03')!;
+    expect(kyotoOsaka).toBeDefined();
+    const koTrack = buildOutingRouteTrack(kyotoOsaka, home, 5);
+    expect(koTrack.stops.map((s) => s.primaryPlaceName)).toEqual([
+      '清水寺',
+      '京都・四条河原町ホテル',
+      '嵐山・渡月橋',
+      '道頓堀・難波',
+      '大阪城公園',
+    ]);
+    // Overnight flags apply accurately per spot (only hotels/lodging spots are overnight!)
+    const byName = new Map(koTrack.stops.map((s) => [s.primaryPlaceName, s]));
+    expect(byName.get('清水寺')?.isOvernight).toBe(false);
+    expect(byName.get('京都・四条河原町ホテル')?.isOvernight).toBe(true);
+    expect(byName.get('嵐山・渡月橋')?.isOvernight).toBe(false);
+    expect(byName.get('道頓堀・難波')?.isOvernight).toBe(true);
+    expect(byName.get('大阪城公園')?.isOvernight).toBe(false);
+
+    // Route legs MUST actually pass through 大阪城公園 even though JSON omitted the activity to it!
+    const osakaCastle = byName.get('大阪城公園')!;
+    let minCastleDistKm = Infinity;
+    for (const leg of koTrack.legs) {
+      for (const [lng, lat] of leg.coords) {
+        minCastleDistKm = Math.min(minCastleDistKm, haversineKm(osakaCastle.center, { lat, lng }));
+      }
+    }
+    expect(minCastleDistKm).toBeLessThan(0.15);
+
+    // Chronological arrival order across all 5 spots must be strictly non-decreasing
+    for (let i = 1; i < koTrack.stops.length; i++) {
+      expect(koTrack.stops[i].reachProgress).toBeGreaterThanOrEqual(
+        koTrack.stops[i - 1].reachProgress
+      );
+    }
+
+    // Hakone (2 spots in 箱根町) & Seoul (3 spots in Seoul) & Nikko (2 spots in 日光市) all preserve every spot!
+    const hakone = trips50.find((t) => t.startDate === '2024-11-02')!;
+    expect(buildOutingRouteTrack(hakone, home, 5).stops.map((s) => s.primaryPlaceName)).toEqual([
+      '大涌谷',
+      '箱根湯本温泉',
+    ]);
+    const seoul = trips50.find((t) => t.startDate === '2026-03-20')!;
+    expect(buildOutingRouteTrack(seoul, home, 5).stops.map((s) => s.primaryPlaceName)).toEqual([
+      '明洞',
+      '景福宮',
+      '聖水洞',
+    ]);
+    const nikko = trips50.find((t) => t.startDate === '2026-05-03')!;
+    expect(buildOutingRouteTrack(nikko, home, 5).stops.map((s) => s.primaryPlaceName)).toEqual([
+      '日光東照宮',
+      '中禅寺湖',
+    ]);
+
+    // 2. Out-and-back trip where return leg passes closer to outbound Stop A than outbound leg did,
+    //    plus a late non-overnight stop near the end of travel
+    const outAndBackEntries = [
+      {
+        startTime: '2026-11-01T00:00:00+09:00',
+        endTime: '2026-11-01T08:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.6612,139.6982' },
+        },
+      },
+      // Outbound activity stops slightly offset (~200m) from Stop A
+      {
+        startTime: '2026-11-01T08:00:00+09:00',
+        endTime: '2026-11-01T09:00:00+09:00',
+        activity: {
+          start: 'geo:35.6612,139.6982',
+          end: 'geo:35.4562,139.6335',
+          distanceMeters: '28000',
+          topCandidate: { type: 'IN_PASSENGER_VEHICLE' },
+        },
+      },
+      {
+        startTime: '2026-11-01T09:00:00+09:00',
+        endTime: '2026-11-01T10:30:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJ_stop_a',
+            name: '横浜赤レンガ倉庫',
+            placeLocation: 'geo:35.4526,139.6429',
+          },
+        },
+      },
+      // Continue to Stop B (Kamakura)
+      {
+        startTime: '2026-11-01T10:30:00+09:00',
+        endTime: '2026-11-01T11:30:00+09:00',
+        activity: {
+          start: 'geo:35.4526,139.6429',
+          end: 'geo:35.3193,139.5501',
+          distanceMeters: '21000',
+          topCandidate: { type: 'IN_PASSENGER_VEHICLE' },
+        },
+      },
+      {
+        startTime: '2026-11-01T11:30:00+09:00',
+        endTime: '2026-11-01T14:30:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJ_stop_b',
+            name: '鎌倉大仏',
+            placeLocation: 'geo:35.3167,139.5356',
+          },
+        },
+      },
+      // Return leg passes RIGHT ON TOP of Stop A coordinates at 15:30!
+      {
+        startTime: '2026-11-01T14:30:00+09:00',
+        endTime: '2026-11-01T15:30:00+09:00',
+        activity: {
+          start: 'geo:35.3167,139.5356',
+          end: 'geo:35.4526,139.6429',
+          distanceMeters: '21000',
+          topCandidate: { type: 'IN_PASSENGER_VEHICLE' },
+        },
+      },
+      {
+        startTime: '2026-11-01T15:30:00+09:00',
+        endTime: '2026-11-01T16:30:00+09:00',
+        activity: {
+          start: 'geo:35.4526,139.6429',
+          end: 'geo:35.6612,139.6982',
+          distanceMeters: '28000',
+          topCandidate: { type: 'IN_PASSENGER_VEHICLE' },
+        },
+      },
+    ];
+    const obParsed = parseTimelineFiles([{ name: 'out_back.json', data: outAndBackEntries }]);
+    const obHome = detectHomeBase(obParsed);
+    const obTrips = detectAllTrips(obParsed, obHome, 10, {});
+    expect(obTrips).toHaveLength(1);
+    const obTrack = buildOutingRouteTrack(obTrips[0], obHome, 5);
+    const stopA = obTrack.stops.find((s) => s.primaryPlaceName === '横浜赤レンガ倉庫')!;
+    const stopB = obTrack.stops.find((s) => s.primaryPlaceName === '鎌倉大仏')!;
+    expect(stopA).toBeDefined();
+    expect(stopB).toBeDefined();
+    // Stop A MUST trigger on outbound arrival BEFORE Stop B (not on the return leg!)
+    expect(stopA.reachProgress).toBeLessThan(stopB.reachProgress);
+    expect(stopA.reachProgress).toBeLessThan(0.5);
+
+    // 3. Clustered 4 spots in one city all resolve cleanly with zero overlap and zero dropped callouts
+    const cluster4 = [
+      {
+        stop: { code: '26100#1', isOvernight: true, durationMin: 900, visibilityAlpha: 1 },
+        pt: { x: 185, y: 260 },
+        box: { x: 145, y: 240, w: 96, h: 21 },
+      },
+      {
+        stop: { code: '26100#2', isOvernight: false, durationMin: 180, visibilityAlpha: 1 },
+        pt: { x: 188, y: 262 },
+        box: { x: 146, y: 241, w: 72, h: 21 },
+      },
+      {
+        stop: { code: '26100#3', isOvernight: false, durationMin: 150, visibilityAlpha: 1 },
+        pt: { x: 182, y: 258 },
+        box: { x: 144, y: 239, w: 84, h: 21 },
+      },
+      {
+        stop: { code: '26100#4', isOvernight: false, durationMin: 90, visibilityAlpha: 0.9 },
+        pt: { x: 186, y: 264 },
+        box: { x: 145, y: 242, w: 76, h: 21 },
+      },
+    ];
+    const resolvedCluster = resolveVisibleCalloutOverlaps(cluster4, 375, 667, 1);
+    expect(resolvedCluster).toHaveLength(4);
+    for (let i = 0; i < resolvedCluster.length; i++) {
+      for (let j = i + 1; j < resolvedCluster.length; j++) {
+        const a = resolvedCluster[i].box;
+        const b = resolvedCluster[j].box;
+        const overlaps =
+          a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        expect(overlaps).toBe(false);
+      }
+    }
   });
 });
 

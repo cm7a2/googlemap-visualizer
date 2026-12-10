@@ -208,6 +208,8 @@ export interface MunicipalityStayWindow {
 
 export interface TripMunicipalitySummary {
   code: string;
+  /** Real municipality code when `code` is a per-spot unique stop ID */
+  municipalityCode?: string;
   prefecture: string;
   municipality: string;
   fullLabel: string;
@@ -218,7 +220,7 @@ export interface TripMunicipalitySummary {
   visitCount: number;
   center: LatLng;
   stays: MunicipalityStayWindow[];
-  /** Distinct resolved place names in this municipality, ordered by stay duration DESC */
+  /** Distinct resolved place names in this municipality/spot, ordered by stay duration DESC */
   placeNames?: string[];
 }
 
@@ -237,6 +239,8 @@ export interface DetectedTrip {
   municipalities: TripMunicipalitySummary[];
   /** 軌跡アニメーションでピン表示する滞在地域（5分以上滞在した市区町村） */
   stopMunicipalities?: TripMunicipalitySummary[];
+  /** 軌跡アニメーションでピン表示する個別滞在スポット（5分以上滞在・同一地点のみ統合） */
+  stopSpots?: TripMunicipalitySummary[];
   isInternational: boolean;
   maxDistanceFromHomeKm: number;
   totalMoveDistanceKm: number;

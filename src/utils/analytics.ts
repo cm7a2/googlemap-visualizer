@@ -1001,6 +1001,167 @@ export function detectAllTrips(
       continue;
     }
 
+    // 軌跡アニメーションのピン用: 同一地点のみを統合した個別滞在スポット（同じ市区町村内の別スポットも別ピンで表示）
+    interface SpotBucket {
+      municipalityCode: string;
+      prefecture: string;
+      municipality: string;
+      fullLabel: string;
+      country: string;
+      isDomestic: boolean;
+      placeId?: string;
+      primaryPlaceName?: string;
+      isOvernight: boolean;
+      durationMin: number;
+      visitCount: number;
+      latSum: number;
+      lngSum: number;
+      wSum: number;
+      runStartDate: string;
+      runEndDate: string;
+      runEndMs: number;
+      runDurationMin: number;
+      stays: TripMunicipalitySummary['stays'];
+      placeDurations: Map<string, number>;
+    }
+
+    const spotBuckets: SpotBucket[] = [];
+    const chronologicalVisits = [...visits].sort((a, b) => a.startMs - b.startMs);
+    for (const v of chronologicalVisits) {
+      const area = lookupMunicipality(v.lat, v.lng);
+      const weight = Math.max(v.durationMin, 15);
+      const vEndDate = v.endLocalDate || v.localDate;
+      const placeId = v.placeId?.trim() || undefined;
+      const resolvedPlaceName =
+        customNames[getVisitPlaceKey(v)]?.trim() || v.placeName?.trim() || undefined;
+
+      const match = spotBuckets.find((b) => {
+        if (placeId && b.placeId && placeId === b.placeId) return true;
+        const bCenter = { lat: b.latSum / Math.max(b.wSum, 1), lng: b.lngSum / Math.max(b.wSum, 1) };
+        const distKm = haversineKm(bCenter, v);
+        if (resolvedPlaceName && b.primaryPlaceName && resolvedPlaceName === b.primaryPlaceName) {
+          return distKm <= 0.5;
+        }
+        const noNameConflict =
+          !resolvedPlaceName || !b.primaryPlaceName || resolvedPlaceName === b.primaryPlaceName;
+        const noIdConflict = !placeId || !b.placeId || placeId === b.placeId;
+        return noNameConflict && noIdConflict && distKm <= 0.25;
+      });
+
+      if (match) {
+        const isContinuation = v.startMs - match.runEndMs <= 45 * 60_000;
+        if (isContinuation) {
+          match.runEndMs = Math.max(match.runEndMs, v.endMs);
+          if (vEndDate > match.runEndDate) match.runEndDate = vEndDate;
+          match.runDurationMin += v.durationMin;
+        } else {
+          match.runStartDate = v.localDate;
+          match.runEndDate = vEndDate;
+          match.runEndMs = v.endMs;
+          match.runDurationMin = v.durationMin;
+        }
+        const stayOvernight =
+          (vEndDate > v.localDate && v.durationMin >= MIN_OVERNIGHT_STAY_MIN) ||
+          (match.runEndDate > match.runStartDate &&
+            match.runDurationMin >= MIN_OVERNIGHT_STAY_MIN);
+
+        match.durationMin += v.durationMin;
+        match.visitCount += 1;
+        if (stayOvernight) match.isOvernight = true;
+        match.latSum += v.lat * weight;
+        match.lngSum += v.lng * weight;
+        match.wSum += weight;
+        if (!match.placeId && placeId) match.placeId = placeId;
+        if (resolvedPlaceName) {
+          if (!match.primaryPlaceName) match.primaryPlaceName = resolvedPlaceName;
+          match.placeDurations.set(
+            resolvedPlaceName,
+            (match.placeDurations.get(resolvedPlaceName) ?? 0) + v.durationMin
+          );
+        }
+        const lastStay = match.stays[match.stays.length - 1];
+        if (isContinuation && lastStay) {
+          lastStay.endMs = Math.max(lastStay.endMs, v.endMs);
+          lastStay.durationMin += v.durationMin;
+          if (stayOvernight) lastStay.isOvernight = true;
+          if (!lastStay.placeName && resolvedPlaceName) {
+            lastStay.placeName = resolvedPlaceName;
+          }
+        } else {
+          match.stays.push({
+            startMs: v.startMs,
+            endMs: v.endMs,
+            durationMin: v.durationMin,
+            isOvernight: stayOvernight,
+            ...(resolvedPlaceName ? { placeName: resolvedPlaceName } : {}),
+          });
+        }
+      } else {
+        const stayOvernight = vEndDate > v.localDate && v.durationMin >= MIN_OVERNIGHT_STAY_MIN;
+        const placeDurations = new Map<string, number>();
+        if (resolvedPlaceName) {
+          placeDurations.set(resolvedPlaceName, v.durationMin);
+        }
+        spotBuckets.push({
+          municipalityCode: area.code,
+          prefecture: area.prefecture,
+          municipality: area.municipality,
+          fullLabel: area.fullLabel,
+          country: area.country,
+          isDomestic: area.isDomestic,
+          placeId,
+          primaryPlaceName: resolvedPlaceName,
+          isOvernight: stayOvernight,
+          durationMin: v.durationMin,
+          visitCount: 1,
+          latSum: v.lat * weight,
+          lngSum: v.lng * weight,
+          wSum: weight,
+          runStartDate: v.localDate,
+          runEndDate: vEndDate,
+          runEndMs: v.endMs,
+          runDurationMin: v.durationMin,
+          stays: [
+            {
+              startMs: v.startMs,
+              endMs: v.endMs,
+              durationMin: v.durationMin,
+              isOvernight: stayOvernight,
+              ...(resolvedPlaceName ? { placeName: resolvedPlaceName } : {}),
+            },
+          ],
+          placeDurations,
+        });
+      }
+    }
+
+    const muniSpotCounter = new Map<string, number>();
+    const stopSpots: TripMunicipalitySummary[] = spotBuckets.map((b) => {
+      const seq = (muniSpotCounter.get(b.municipalityCode) ?? 0) + 1;
+      muniSpotCounter.set(b.municipalityCode, seq);
+      const placeNames = Array.from(b.placeDurations.entries())
+        .sort((a, c) => c[1] - a[1])
+        .map(([name]) => name);
+      return {
+        code: seq === 1 ? b.municipalityCode : `${b.municipalityCode}#${seq}`,
+        municipalityCode: b.municipalityCode,
+        prefecture: b.prefecture,
+        municipality: b.municipality,
+        fullLabel: b.fullLabel,
+        country: b.country,
+        isDomestic: b.isDomestic,
+        isOvernight: b.isOvernight,
+        durationMin: b.durationMin,
+        visitCount: b.visitCount,
+        center: {
+          lat: b.latSum / Math.max(b.wSum, 1),
+          lng: b.lngSum / Math.max(b.wSum, 1),
+        },
+        stays: b.stays,
+        ...(placeNames.length > 0 ? { placeNames } : {}),
+      };
+    });
+
     const prefSet = new Set<string>();
     const countrySet = new Set<string>();
     for (const m of municipalities) {
@@ -1117,6 +1278,7 @@ export function detectAllTrips(
       countries,
       municipalities,
       stopMunicipalities,
+      stopSpots,
       isInternational,
       maxDistanceFromHomeKm: maxDistKm,
       totalMoveDistanceKm,
