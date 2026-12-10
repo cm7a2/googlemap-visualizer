@@ -972,27 +972,36 @@ export function TrajectoryCinemaModal({
             ? Math.max(minTop, selectedPin.y - 152)
             : Math.min(Math.max(minTop, vh - 210), Math.max(minTop, selectedPin.y + 18));
           const stays = selectedPin.stop.stays;
-          const preferredStays = selectedPin.stop.isOvernight
-            ? stays.filter((s) => s.isOvernight)
-            : stays;
-          const displayStays = (preferredStays.length > 0 ? preferredStays : stays).slice(0, 5);
+          const hasNamedStays = stays.some((s) => Boolean(s.placeName));
+          const preferredStays =
+            selectedPin.stop.isOvernight && !hasNamedStays
+              ? stays.filter((s) => s.isOvernight)
+              : stays;
+          const displayStays = (preferredStays.length > 0 ? preferredStays : stays).slice(0, 6);
+          const singlePlaceName =
+            selectedPin.stop.placeNames?.length === 1 ? selectedPin.stop.placeNames[0] : undefined;
 
           return (
             <div
               id="cinema-pin-popup"
               className="cinema-pin-popup"
               role="dialog"
-              aria-label={`${selectedPin.stop.fullLabel} の滞在日時`}
+              aria-label={`${singlePlaceName ?? selectedPin.stop.fullLabel} の滞在日時`}
               style={{ left, top }}
             >
               <div className="cinema-pin-popup-head">
-                <div className="cinema-pin-popup-title">
-                  <span>{selectedPin.stop.fullLabel}</span>
-                  <span
-                    className={`cinema-pin-popup-badge ${selectedPin.stop.isOvernight ? 'overnight' : 'day'}`}
-                  >
-                    {selectedPin.stop.isOvernight ? '宿泊' : '滞在'}
-                  </span>
+                <div className="cinema-pin-popup-title-wrap">
+                  <div className="cinema-pin-popup-title">
+                    <span>{singlePlaceName ?? selectedPin.stop.fullLabel}</span>
+                    <span
+                      className={`cinema-pin-popup-badge ${selectedPin.stop.isOvernight ? 'overnight' : 'day'}`}
+                    >
+                      {selectedPin.stop.isOvernight ? '宿泊' : '滞在'}
+                    </span>
+                  </div>
+                  {singlePlaceName && (
+                    <div className="cinema-pin-popup-sub">{selectedPin.stop.fullLabel}</div>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -1007,6 +1016,9 @@ export function TrajectoryCinemaModal({
               <div className="cinema-pin-popup-stays">
                 {displayStays.map((s, idx) => (
                   <div key={`${s.startMs}-${idx}`} className="cinema-pin-popup-stay-row tabular">
+                    {s.placeName && !singlePlaceName && (
+                      <span className="cinema-pin-popup-stay-place">{s.placeName}</span>
+                    )}
                     <span>{formatStayWindowJP(s.startMs, s.endMs)}</span>
                     <span className="cinema-pin-popup-stay-dur">
                       滞在 {formatDurationMin(s.durationMin)}

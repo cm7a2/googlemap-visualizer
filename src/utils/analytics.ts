@@ -856,7 +856,9 @@ export function detectAllTrips(
           endMs: number;
           durationMin: number;
           isOvernight: boolean;
+          placeName?: string;
         }>;
+        placeDurations: Map<string, number>;
       }
     >();
     let runMuniCode = '';
@@ -872,6 +874,8 @@ export function detectAllTrips(
       const existing = muniMap.get(key);
       const weight = Math.max(v.durationMin, 15);
       const vEndDate = v.endLocalDate || v.localDate;
+      const resolvedPlaceName =
+        customNames[getVisitPlaceKey(v)]?.trim() || v.placeName?.trim() || undefined;
 
       const isSameSpotContinuation =
         runLastVisit !== null &&
@@ -906,20 +910,34 @@ export function detectAllTrips(
         existing.latSum += v.lat * weight;
         existing.lngSum += v.lng * weight;
         existing.wSum += weight;
+        if (resolvedPlaceName) {
+          existing.placeDurations.set(
+            resolvedPlaceName,
+            (existing.placeDurations.get(resolvedPlaceName) ?? 0) + v.durationMin
+          );
+        }
         const lastStay = existing.stays[existing.stays.length - 1];
         if (isSameSpotContinuation && lastStay) {
           lastStay.endMs = Math.max(lastStay.endMs, v.endMs);
           lastStay.durationMin += v.durationMin;
           if (visitIsOvernight) lastStay.isOvernight = true;
+          if (!lastStay.placeName && resolvedPlaceName) {
+            lastStay.placeName = resolvedPlaceName;
+          }
         } else {
           existing.stays.push({
             startMs: v.startMs,
             endMs: v.endMs,
             durationMin: v.durationMin,
             isOvernight: visitIsOvernight,
+            ...(resolvedPlaceName ? { placeName: resolvedPlaceName } : {}),
           });
         }
       } else {
+        const placeDurations = new Map<string, number>();
+        if (resolvedPlaceName) {
+          placeDurations.set(resolvedPlaceName, v.durationMin);
+        }
         muniMap.set(key, {
           code: area.code,
           municipality: area.municipality,
@@ -940,8 +958,10 @@ export function detectAllTrips(
               endMs: v.endMs,
               durationMin: v.durationMin,
               isOvernight: visitIsOvernight,
+              ...(resolvedPlaceName ? { placeName: resolvedPlaceName } : {}),
             },
           ],
+          placeDurations,
         });
       }
     }
@@ -950,22 +970,28 @@ export function detectAllTrips(
       (a, b) => b.sortWeight - a.sortWeight || b.visitCount - a.visitCount
     );
     // 軌跡アニメーションのピン用: 5分以上滞在した全市区町村
-    const stopMunicipalities: TripMunicipalitySummary[] = sortedMunis.map((m) => ({
-      code: m.code,
-      prefecture: m.prefecture,
-      municipality: m.municipality,
-      fullLabel: m.fullLabel,
-      country: m.country,
-      isDomestic: m.isDomestic,
-      isOvernight: m.isOvernight,
-      durationMin: m.durationMin,
-      visitCount: m.visitCount,
-      center: {
-        lat: m.latSum / Math.max(m.wSum, 1),
-        lng: m.lngSum / Math.max(m.wSum, 1),
-      },
-      stays: m.stays,
-    }));
+    const stopMunicipalities: TripMunicipalitySummary[] = sortedMunis.map((m) => {
+      const placeNames = Array.from(m.placeDurations.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([name]) => name);
+      return {
+        code: m.code,
+        prefecture: m.prefecture,
+        municipality: m.municipality,
+        fullLabel: m.fullLabel,
+        country: m.country,
+        isDomestic: m.isDomestic,
+        isOvernight: m.isOvernight,
+        durationMin: m.durationMin,
+        visitCount: m.visitCount,
+        center: {
+          lat: m.latSum / Math.max(m.wSum, 1),
+          lng: m.lngSum / Math.max(m.wSum, 1),
+        },
+        stays: m.stays,
+        ...(placeNames.length > 0 ? { placeNames } : {}),
+      };
+    });
 
     // お出かけとしてカウントする地域は「合計1時間（60分）以上滞在した地域」に限定
     const municipalities = stopMunicipalities.filter(

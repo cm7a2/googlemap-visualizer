@@ -202,6 +202,8 @@ export interface MunicipalityStayWindow {
   endMs: number;
   durationMin: number;
   isOvernight: boolean;
+  /** Resolved spot/place name when available (manual / Google Places API / JSON) */
+  placeName?: string;
 }
 
 export interface TripMunicipalitySummary {
@@ -216,6 +218,8 @@ export interface TripMunicipalitySummary {
   visitCount: number;
   center: LatLng;
   stays: MunicipalityStayWindow[];
+  /** Distinct resolved place names in this municipality, ordered by stay duration DESC */
+  placeNames?: string[];
 }
 
 export interface DetectedTrip {

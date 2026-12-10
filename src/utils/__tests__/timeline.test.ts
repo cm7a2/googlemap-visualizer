@@ -1621,6 +1621,19 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     const places = aggregateOutingPlaces(trips, trips, 'all', customMap);
     expect(places.map((p) => p.placeName)).toEqual(['鶴岡八幡宮', 'お気に入りカフェ']);
 
+    // Resolved + manual names ALSO flow into trajectory animation pins, stays, and live HUD label!
+    const namedTrips = detectAllTrips(parsed, home, 10, customMap);
+    const namedTrack = buildOutingRouteTrack(namedTrips[0], home);
+    expect(namedTrack.stops).toHaveLength(1);
+    expect(namedTrack.stops[0].primaryPlaceName).toBe('鶴岡八幡宮');
+    expect(namedTrack.stops[0].shortLabel).toBe('鶴岡八幡宮');
+    expect(namedTrack.stops[0].placeNames).toEqual(['鶴岡八幡宮', 'お気に入りカフェ']);
+    expect(namedTrack.stops[0].stays.some((s) => s.placeName === '鶴岡八幡宮')).toBe(true);
+    expect(namedTrack.stops[0].stays.some((s) => s.placeName === 'お気に入りカフェ')).toBe(true);
+    const arrivalFrame = sampleCinemaFrame(namedTrack, namedTrack.stops[0].reachProgress);
+    expect(arrivalFrame.currentAreaLabel).toContain('鎌倉市');
+    expect(arrivalFrame.currentAreaLabel).toContain('鶴岡八幡宮');
+
     // Fatal 403 auth error fails fast with a clear Japanese message
     const forbiddenFetch: typeof fetch = async () =>
       new Response(JSON.stringify({ error: { message: 'Places API (New) has not been used' } }), {

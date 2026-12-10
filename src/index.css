@@ -4858,5 +4858,25 @@ a:focus-visible {
   margin-top: 2px;
 }
 
+.cinema-pin-popup-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cinema-pin-popup-sub {
+  font-size: 0.72rem;
+  color: #94a3b8;
+  font-weight: 500;
+}
+
+.cinema-pin-popup-stay-place {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #5eead4;
+}
+
+
 
 

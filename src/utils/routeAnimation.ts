@@ -32,6 +32,8 @@ export interface TrackStop {
   code: string;
   fullLabel: string;
   shortLabel: string;
+  primaryPlaceName?: string;
+  placeNames?: string[];
   durationMin: number;
   visitCount: number;
   center: LatLng;
@@ -60,6 +62,7 @@ export interface CinemaStopState {
   code: string;
   fullLabel: string;
   shortLabel: string;
+  primaryPlaceName?: string;
   center: LatLng;
   isDomestic: boolean;
   isOvernight: boolean;
@@ -868,47 +871,15 @@ function finalizeTrack(
     });
   }
 
-  const stops: TrackStop[] = finalStopMunis.map((m) => {
-    extendBounds(m.center.lng, m.center.lat);
-    if (m.isDomestic) {
-      const muniBounds = getMunicipalityBounds(m.code);
-      if (muniBounds) {
-        extendBounds(muniBounds[0][0], muniBounds[0][1]);
-        extendBounds(muniBounds[1][0], muniBounds[1][1]);
-      }
-    }
-
-    let bestDist = Infinity;
-    let bestCumKm = totalLengthKm * 0.5;
-    for (const leg of legs) {
-      for (let i = 0; i < leg.coords.length; i++) {
-        const [lng, lat] = leg.coords[i];
-        const d = haversineKm(m.center, { lat, lng });
-        if (d < bestDist) {
-          bestDist = d;
-          bestCumKm = leg.startCumKm + leg.cumLengths[i];
-        }
-      }
-    }
-
-    return {
-      code: m.code,
-      fullLabel: m.fullLabel,
-      shortLabel: m.municipality,
-      durationMin: m.durationMin,
-      visitCount: m.visitCount,
-      center: m.center,
-      isDomestic: m.isDomestic,
-      isOvernight: m.isOvernight,
-      stays: [...m.stays].sort((a, b) => a.startMs - b.startMs),
-      reachProgress: totalLengthKm > 0 ? Math.min(1, Math.max(0, bestCumKm / totalLengthKm)) : 0.5,
-    };
-  });
+  const stops: TrackStop[] = finalStopMunis.map((m) =>
+    buildStopFromMuni(m, legs, totalLengthKm, extendBounds)
+  );
 
   const privacySuffix = maskActive ? `-priv${Math.round(maskHomeRadiusKm)}` : '';
+  const placeSig = computePlaceNamesSignature(stops);
 
   return {
-    trackId: `${trackId}${privacySuffix}`,
+    trackId: `${trackId}${privacySuffix}${placeSig}`,
     title,
     subtitle,
     isPeriodTrack,
@@ -923,6 +894,95 @@ function finalizeTrack(
     ],
     startMs: legs[0].startMs,
     endMs: legs[legs.length - 1].endMs,
+  };
+}
+
+function collectRankedPlaceNames(m: TripMunicipalitySummary): string[] {
+  const durMap = new Map<string, number>();
+  for (const s of m.stays) {
+    const name = s.placeName?.trim();
+    if (!name) continue;
+    durMap.set(name, (durMap.get(name) ?? 0) + Math.max(1, s.durationMin));
+  }
+  if (durMap.size > 0) {
+    return Array.from(durMap.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([name]) => name);
+  }
+  if (m.placeNames && m.placeNames.length > 0) {
+    return Array.from(new Set(m.placeNames.map((n) => n.trim()).filter(Boolean)));
+  }
+  return [];
+}
+
+function formatStopBubbleLabel(
+  primaryPlaceName: string | undefined,
+  fallbackMunicipality: string
+): string {
+  if (!primaryPlaceName) return fallbackMunicipality;
+  const trimmed = primaryPlaceName.trim();
+  if (!trimmed) return fallbackMunicipality;
+  return trimmed.length > 13 ? `${trimmed.slice(0, 12)}…` : trimmed;
+}
+
+function computePlaceNamesSignature(stops: TrackStop[]): string {
+  let hash = 0;
+  let hasAny = false;
+  for (const s of stops) {
+    if (!s.primaryPlaceName) continue;
+    hasAny = true;
+    const str = `${s.code}:${s.primaryPlaceName}`;
+    for (let i = 0; i < str.length; i++) {
+      hash = (hash * 31 + str.charCodeAt(i)) | 0;
+    }
+  }
+  return hasAny ? `-pn${(hash >>> 0).toString(36)}` : '';
+}
+
+function buildStopFromMuni(
+  m: TripMunicipalitySummary,
+  legs: TrackLeg[],
+  totalLengthKm: number,
+  extendBounds: (lng: number, lat: number) => void
+): TrackStop {
+  extendBounds(m.center.lng, m.center.lat);
+  if (m.isDomestic) {
+    const muniBounds = getMunicipalityBounds(m.code);
+    if (muniBounds) {
+      extendBounds(muniBounds[0][0], muniBounds[0][1]);
+      extendBounds(muniBounds[1][0], muniBounds[1][1]);
+    }
+  }
+
+  let bestDist = Infinity;
+  let bestCumKm = totalLengthKm * 0.5;
+  for (const leg of legs) {
+    for (let i = 0; i < leg.coords.length; i++) {
+      const [lng, lat] = leg.coords[i];
+      const d = haversineKm(m.center, { lat, lng });
+      if (d < bestDist) {
+        bestDist = d;
+        bestCumKm = leg.startCumKm + leg.cumLengths[i];
+      }
+    }
+  }
+
+  const placeNames = collectRankedPlaceNames(m);
+  const primaryPlaceName = placeNames[0];
+
+  return {
+    code: m.code,
+    fullLabel: m.fullLabel,
+    shortLabel: formatStopBubbleLabel(primaryPlaceName, m.municipality),
+    ...(primaryPlaceName ? { primaryPlaceName } : {}),
+    ...(placeNames.length > 0 ? { placeNames } : {}),
+    durationMin: m.durationMin,
+    visitCount: m.visitCount,
+    center: m.center,
+    isDomestic: m.isDomestic,
+    isOvernight: m.isOvernight,
+    stays: [...m.stays].sort((a, b) => a.startMs - b.startMs),
+    reachProgress: totalLengthKm > 0 ? Math.min(1, Math.max(0, bestCumKm / totalLengthKm)) : 0.5,
   };
 }
 
@@ -1164,6 +1224,37 @@ export function sampleCinemaFrame(
   let currentAreaLabel = area.fullLabel;
   if (currentMode === 'ferry' || area.code.startsWith('intl:other:')) {
     currentAreaLabel = '海上';
+  } else if (currentMode !== 'flight') {
+    // When passing through / staying at a resolved named spot, append the spot name to the HUD area label
+    let activePlaceName: string | undefined;
+    const headLatLng = { lat: headPoint[1], lng: headPoint[0] };
+    let bestTimeDistKm = Infinity;
+    for (const stop of track.stops) {
+      for (const s of stop.stays) {
+        if (!s.placeName) continue;
+        if (currentTimeMs >= s.startMs - 5 * 60_000 && currentTimeMs <= s.endMs + 5 * 60_000) {
+          const d = haversineKm(headLatLng, stop.center);
+          if (d < bestTimeDistKm) {
+            bestTimeDistKm = d;
+            activePlaceName = s.placeName;
+          }
+        }
+      }
+    }
+    if (!activePlaceName) {
+      let bestNearKm = 2.5;
+      for (const stop of track.stops) {
+        if (!stop.primaryPlaceName) continue;
+        const d = haversineKm(headLatLng, stop.center);
+        if (d < bestNearKm) {
+          bestNearKm = d;
+          activePlaceName = stop.primaryPlaceName;
+        }
+      }
+    }
+    if (activePlaceName) {
+      currentAreaLabel = `${area.fullLabel} · ${activePlaceName}`;
+    }
   }
 
   const rippleDuration = 0.085;
@@ -1235,6 +1326,7 @@ export function sampleCinemaFrame(
       code: stop.code,
       fullLabel: stop.fullLabel,
       shortLabel: stop.shortLabel,
+      ...(stop.primaryPlaceName ? { primaryPlaceName: stop.primaryPlaceName } : {}),
       center: stop.center,
       isDomestic: stop.isDomestic,
       isOvernight: stop.isOvernight,
