@@ -51,6 +51,8 @@ interface SummaryDashboardProps {
   onJumpToArea: (filter: OutingAreaFilter) => void;
   onSelectTrip: (trip: DetectedTrip) => void;
   onOpenPlaceSettings?: () => void;
+  mapModalPref?: string | null;
+  onChangeMapModalPref?: (pref: string | null) => void;
 }
 
 function formatShortDate(ymd: string, periodMode: PeriodFilter['mode']): string {
@@ -99,12 +101,23 @@ export function SummaryDashboard({
   onJumpToArea,
   onSelectTrip,
   onOpenPlaceSettings,
+  mapModalPref: controlledMapModalPref,
+  onChangeMapModalPref,
 }: SummaryDashboardProps) {
   const [rankingMode, setRankingMode] = useState<'muni' | 'pref' | 'place'>('muni');
   const [coverageMode, setCoverageMode] = useState<'pref' | 'muni'>('pref');
   const [prefCoverageSort, setPrefCoverageSort] = useState<'rate' | 'jis'>('rate');
   const [prefCoverageAll, setPrefCoverageAll] = useState(false);
-  const [mapModalPref, setMapModalPref] = useState<string | null>(null);
+  const [uncontrolledMapModalPref, setUncontrolledMapModalPref] = useState<string | null>(null);
+  const mapModalPref =
+    controlledMapModalPref !== undefined ? controlledMapModalPref : uncontrolledMapModalPref;
+  const setMapModalPref = (next: string | null) => {
+    if (onChangeMapModalPref) {
+      onChangeMapModalPref(next);
+    } else {
+      setUncontrolledMapModalPref(next);
+    }
+  };
 
   const showMonthlyRate = period.mode === 'all' || period.mode === 'year';
   const safeMonths = Math.max(1, periodMonthCount);

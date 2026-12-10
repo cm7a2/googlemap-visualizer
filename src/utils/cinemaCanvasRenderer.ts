@@ -1,5 +1,9 @@
 import type { LatLng } from '../types/timeline';
-import type { AnimatedOutingTrack, CinemaFrameSample } from './routeAnimation';
+import {
+  isPersistentCinemaStop,
+  type AnimatedOutingTrack,
+  type CinemaFrameSample,
+} from './routeAnimation';
 
 export type ProjectFn = (lngLat: [number, number]) => { x: number; y: number };
 
@@ -115,6 +119,7 @@ export function computeStableCalloutPlacements<
     .sort(
       (a, b) =>
         Number(b.stop.isOvernight) - Number(a.stop.isOvernight) ||
+        Number(isPersistentCinemaStop(b.stop)) - Number(isPersistentCinemaStop(a.stop)) ||
         b.stop.durationMin - a.stop.durationMin ||
         a.stop.code.localeCompare(b.stop.code)
     )
@@ -331,6 +336,9 @@ export function resolveVisibleCalloutOverlaps<
     if (overnightDiff !== 0) return overnightDiff;
     const glowDiff = (overnightGlows?.[b.stop.code] ?? 0) - (overnightGlows?.[a.stop.code] ?? 0);
     if (Math.abs(glowDiff) > 0.05) return glowDiff;
+    const persistentDiff =
+      Number(isPersistentCinemaStop(b.stop)) - Number(isPersistentCinemaStop(a.stop));
+    if (persistentDiff !== 0) return persistentDiff;
     const durDiff = b.stop.durationMin - a.stop.durationMin;
     if (durDiff !== 0) return durDiff;
     return b.stop.visibilityAlpha - a.stop.visibilityAlpha;
@@ -347,6 +355,7 @@ export function resolveVisibleCalloutOverlaps<
   });
 
   for (const item of ordered) {
+    const isPersistent = isPersistentCinemaStop(item.stop);
     const base = clampBox(item.box.x, item.box.y, item.box.w, item.box.h);
     const hasCollision = (cand: CalloutBox) => acceptedBoxes.some((b) => rectsOverlap(cand, b, gap));
 
@@ -400,7 +409,7 @@ export function resolveVisibleCalloutOverlaps<
           bestCleanDist = dist;
           cleanBox = cand;
         }
-      } else if (item.stop.isOvernight) {
+      } else if (isPersistent) {
         let ov = 0;
         for (const b of acceptedBoxes) ov += overlapArea(cand, b);
         if (ov < bestFallbackOverlap) {
@@ -413,11 +422,11 @@ export function resolveVisibleCalloutOverlaps<
     if (cleanBox) {
       accepted.push({ ...item, box: cleanBox });
       acceptedBoxes.push(cleanBox);
-    } else if (item.stop.isOvernight && fallbackBox) {
+    } else if (isPersistent && fallbackBox) {
       accepted.push({ ...item, box: fallbackBox });
       acceptedBoxes.push(fallbackBox);
     }
-    // Non-overnight colliding transient callouts are cleanly omitted so visible labels never overlap
+    // Transient (< 2h) colliding callouts are cleanly omitted so visible labels never overlap
   }
 
   // Draw lower-priority first so glowing/overnight callouts sit cleanly on top

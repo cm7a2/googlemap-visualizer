@@ -51,6 +51,15 @@ import {
   type ResolvedPlaceEntry,
 } from './utils/placeNameResolver';
 import {
+  areNavStatesEqual,
+  areVisibleNavStatesEqual,
+  createHistoryEnvelope,
+  parseHistoryEnvelope,
+  type AppNavState,
+  type AppTab,
+  type CinemaSelection,
+} from './utils/appHistory';
+import {
   buildOutingRouteTrack,
   buildPeriodOutingTrack,
   type AnimatedOutingTrack,
@@ -132,13 +141,7 @@ function isOvernightTrip(trip: DetectedTrip): boolean {
   return trip.nights > 0 || trip.municipalities.some((m) => m.isOvernight);
 }
 
-type AppTab = 'summary' | 'outings' | 'animation' | 'image' | 'settings';
-
 type AreaFilter = OutingAreaFilter | null;
-
-type CinemaSelection =
-  | { kind: 'trip'; tripId: string }
-  | { kind: 'period' };
 
 export default function App() {
   const [timelineData, setTimelineData] = useState<ParsedTimelineData | null>(null);
@@ -152,6 +155,7 @@ export default function App() {
   const [cinemaSelection, setCinemaSelection] = useState<CinemaSelection>({ kind: 'period' });
   const [areaFilter, setAreaFilter] = useState<AreaFilter>(null);
   const [overnightOnly, setOvernightOnly] = useState(false);
+  const [mapModalPref, setMapModalPref] = useState<string | null>(null);
   const [excludedAreas, setExcludedAreas] = useState<ExcludedArea[]>(() => loadExcludedAreas());
   const [homeOverride, setHomeOverride] = useState<SavedLocationOverride | null>(() =>
     loadHomeOverride()
@@ -172,6 +176,9 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
 
   const workerRef = useRef<Worker | null>(null);
+  const hasTimelineDataRef = useRef(false);
+  const lastCommittedNavRef = useRef<AppNavState | null>(null);
+  const isRestoringHistoryRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -183,11 +190,86 @@ export default function App() {
     window.scrollTo({ top: 0 });
   }, [activeTab]);
 
+  // Synchronize in-app screen transitions with browser History API so browser Back/Forward
+  // returns cleanly to the previous tab, outing card, filter, period, or closes the prefecture map modal.
+  useEffect(() => {
+    hasTimelineDataRef.current = Boolean(timelineData);
+    if (!timelineData) {
+      lastCommittedNavRef.current = null;
+      return;
+    }
+
+    const currentNav: AppNavState = {
+      activeTab,
+      cinemaSelection,
+      period,
+      areaFilter,
+      overnightOnly,
+      mapModalPref: activeTab === 'summary' ? mapModalPref : null,
+    };
+
+    if (isRestoringHistoryRef.current) {
+      isRestoringHistoryRef.current = false;
+      lastCommittedNavRef.current = currentNav;
+      return;
+    }
+
+    const prevNav = lastCommittedNavRef.current;
+    const envelope = createHistoryEnvelope(currentNav);
+
+    if (!prevNav) {
+      try {
+        window.history.replaceState(envelope, '');
+      } catch {
+        // Ignore restricted history environments
+      }
+      lastCommittedNavRef.current = currentNav;
+      return;
+    }
+
+    if (areNavStatesEqual(prevNav, currentNav)) {
+      return;
+    }
+
+    try {
+      if (areVisibleNavStatesEqual(prevNav, currentNav)) {
+        window.history.replaceState(envelope, '');
+      } else {
+        window.history.pushState(envelope, '');
+      }
+    } catch {
+      // Ignore restricted history environments
+    }
+    lastCommittedNavRef.current = currentNav;
+  }, [timelineData, activeTab, cinemaSelection, period, areaFilter, overnightOnly, mapModalPref]);
+
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      if (!hasTimelineDataRef.current) return;
+      const restored = parseHistoryEnvelope(event.state);
+      if (!restored) return;
+      if (lastCommittedNavRef.current && areNavStatesEqual(lastCommittedNavRef.current, restored)) {
+        return;
+      }
+      isRestoringHistoryRef.current = true;
+      setActiveTab(restored.activeTab);
+      setCinemaSelection(restored.cinemaSelection);
+      setPeriod(restored.period);
+      setAreaFilter(restored.areaFilter);
+      setOvernightOnly(restored.overnightOnly);
+      setMapModalPref(restored.mapModalPref);
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const applyParsedData = useCallback((parsed: ParsedTimelineData) => {
     const latestYear = parsed.availableYears[0] ?? new Date().getFullYear();
     const latestMonths = parsed.availableMonthsByYear[latestYear] ?? [1];
     const latestMonth = latestMonths[latestMonths.length - 1] ?? 1;
 
+    lastCommittedNavRef.current = null;
     setTimelineData(parsed);
     setPeriod({
       mode: parsed.availableYears.length > 0 ? 'year' : 'all',
@@ -198,6 +280,7 @@ export default function App() {
     setCinemaSelection({ kind: 'period' });
     setAreaFilter(null);
     setOvernightOnly(false);
+    setMapModalPref(null);
     setError(null);
   }, []);
 
@@ -712,22 +795,26 @@ export default function App() {
   ]);
 
   const handleSelectTrip = useCallback((trip: DetectedTrip) => {
+    setMapModalPref(null);
     setCinemaSelection({ kind: 'trip', tripId: trip.id });
     setActiveTab('animation');
   }, []);
 
   const handleJumpToArea = useCallback((next: OutingAreaFilter) => {
+    setMapModalPref(null);
     setAreaFilter(next);
     setCinemaSelection({ kind: 'period' });
     setActiveTab('outings');
   }, []);
 
   const handleResetData = useCallback(() => {
+    lastCommittedNavRef.current = null;
     setTimelineData(null);
     setActiveTab('summary');
     setCinemaSelection({ kind: 'period' });
     setAreaFilter(null);
     setOvernightOnly(false);
+    setMapModalPref(null);
     setError(null);
   }, []);
 
@@ -884,6 +971,7 @@ export default function App() {
               onJumpToArea={handleJumpToArea}
               onSelectTrip={handleSelectTrip}
               onOpenPlaceSettings={() => {
+                setMapModalPref(null);
                 setActiveTab('settings');
                 window.setTimeout(() => {
                   document
@@ -891,6 +979,8 @@ export default function App() {
                     ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }, 60);
               }}
+              mapModalPref={mapModalPref}
+              onChangeMapModalPref={setMapModalPref}
             />
           )}
 

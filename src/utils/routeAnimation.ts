@@ -58,6 +58,16 @@ export interface AnimatedOutingTrack {
   endMs: number;
 }
 
+/** Stops stayed at least 2 hours (120 min) keep their callout bubble permanently visible just like overnight stays. */
+export const MIN_PERSISTENT_STOP_STAY_MIN = 120;
+
+export function isPersistentCinemaStop(stop: {
+  isOvernight: boolean;
+  durationMin: number;
+}): boolean {
+  return stop.isOvernight || stop.durationMin >= MIN_PERSISTENT_STOP_STAY_MIN;
+}
+
 export interface CinemaStopState {
   code: string;
   fullLabel: string;
@@ -69,7 +79,7 @@ export interface CinemaStopState {
   durationMin: number;
   reached: boolean;
   rippleProgress: number; // 0..1 right after arrival, >1 once settled
-  visibilityAlpha: number; // 1 permanently for overnight; fades in -> holds -> fades out to 0 for non-overnight
+  visibilityAlpha: number; // 1 permanently for overnight or >= 2h stays; fades in -> holds -> fades out to 0 for < 2h stays
 }
 
 export interface CinemaFrameSample {
@@ -1559,8 +1569,8 @@ export function sampleCinemaFrame(
       : -1;
 
     let visibilityAlpha = 0;
-    if (stop.isOvernight) {
-      // Overnight stays remain permanently visible once reached (and their orange pin is always shown!)
+    if (isPersistentCinemaStop(stop)) {
+      // Overnight stays AND stays >= 2 hours (120 min) remain permanently visible once reached!
       visibilityAlpha = reached ? Math.min(1, 0.28 + sinceReach / fadeInSpan) : 0;
     } else if (reached && closingFade > 0.001) {
       if (hasTimelineT) {

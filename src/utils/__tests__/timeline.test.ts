@@ -34,10 +34,19 @@ import {
   searchMunicipalities,
 } from '../municipalityLookup';
 import {
+  areNavStatesEqual,
+  areVisibleNavStatesEqual,
+  createHistoryEnvelope,
+  parseHistoryEnvelope,
+  type AppNavState,
+} from '../appHistory';
+import {
+  MIN_PERSISTENT_STOP_STAY_MIN,
   buildDistanceCircleGeoJson,
   buildOutingRouteTrack,
   buildPeriodOutingTrack,
   clipPolylineOutsideRadius,
+  isPersistentCinemaStop,
   sampleCinemaFrame,
   sampleTrackAtProgress,
   sanitizeLegWaypoints,
@@ -800,14 +809,14 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     const dayStateVisible = frameAtDay.stopStates.find((s) => s.code === dayStop!.code);
     expect(dayStateVisible?.visibilityAlpha).toBeGreaterThan(0.8);
 
-    // At the end of the track (closing overview) -> EVERY non-overnight stop has faded completely to 0
-    // while ALL overnight stays stay permanently visible at 1!
+    // At the end of the track (closing overview) -> ALL overnight AND >= 2h stays stay permanently visible at 1,
+    // while brief (< 2h) stops have faded completely to 0!
     const frameEnd = sampleCinemaFrame(yearTrack, 1.0, {
       timelineT: 0.95,
       stopReachTimelineT: plan.stopReachTimelineT,
     });
     for (const s of frameEnd.stopStates) {
-      if (s.isOvernight) {
+      if (isPersistentCinemaStop(s)) {
         expect(s.visibilityAlpha).toBe(1);
       } else {
         expect(s.visibilityAlpha).toBe(0);
@@ -1844,6 +1853,173 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
         expect(overlaps).toBe(false);
       }
     }
+  });
+
+  it('keeps >= 2h stays permanently visible like overnight stays while fading < 2h stops, and serializes browser back/forward history states cleanly', () => {
+    expect(MIN_PERSISTENT_STOP_STAY_MIN).toBe(120);
+
+    // 1. Outing with: 45m brief stop (< 2h), 115m stop (< 2h), exact 120m (2h) stop, 180m (3h) stop, and overnight stay
+    const entries = [
+      {
+        startTime: '2026-10-10T00:00:00+09:00',
+        endTime: '2026-10-10T07:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: { semanticType: 'HOME', placeLocation: 'geo:35.6612,139.6982' },
+        },
+      },
+      // 45 min stop (< 2h -> should fade out at closing)
+      {
+        startTime: '2026-10-10T08:30:00+09:00',
+        endTime: '2026-10-10T09:15:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJ_brief_45',
+            name: '海老名SA',
+            placeLocation: 'geo:35.4245,139.3910',
+          },
+        },
+      },
+      // 115 min stop (just under 2h -> should fade out at closing)
+      {
+        startTime: '2026-10-10T10:00:00+09:00',
+        endTime: '2026-10-10T11:55:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJ_brief_115',
+            name: '小田原城',
+            placeLocation: 'geo:35.2509,139.1536',
+          },
+        },
+      },
+      // Exact 120 min (2h) stop -> MUST stay permanently visible!
+      {
+        startTime: '2026-10-10T12:30:00+09:00',
+        endTime: '2026-10-10T14:30:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJ_stay_120',
+            name: '彫刻の森美術館',
+            placeLocation: 'geo:35.2448,139.0512',
+          },
+        },
+      },
+      // 180 min (3h) stop -> MUST stay permanently visible!
+      {
+        startTime: '2026-10-10T15:00:00+09:00',
+        endTime: '2026-10-10T18:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJ_stay_180',
+            name: '芦ノ湖テラス',
+            placeLocation: 'geo:35.2043,139.0252',
+          },
+        },
+      },
+      // Overnight stay -> MUST stay permanently visible!
+      {
+        startTime: '2026-10-10T19:00:00+09:00',
+        endTime: '2026-10-11T09:00:00+09:00',
+        visit: {
+          hierarchyLevel: '0',
+          topCandidate: {
+            placeId: 'ChIJ_hotel_hakone',
+            name: '箱根温泉旅館',
+            placeLocation: 'geo:35.2330,139.1030',
+          },
+        },
+      },
+    ];
+
+    const parsed = parseTimelineFiles([{ name: 'persistent_2h.json', data: entries }]);
+    const home = detectHomeBase(parsed);
+    const trips = detectAllTrips(parsed, home, 10, {});
+    expect(trips).toHaveLength(1);
+
+    const track = buildOutingRouteTrack(trips[0], home, 5);
+    const overview = { lng: 139.3, lat: 35.4, zoom: 8.5, pitch: 18, bearing: 0 };
+    const plan = buildCinemaCameraPlan(track, overview, { width: 390, height: 780 });
+
+    // Brief 45m stop appears clearly right after arrival
+    const brief45 = track.stops.find((s) => s.primaryPlaceName === '海老名SA')!;
+    const brief45ReachT = plan.stopReachTimelineT.get(brief45.code)!;
+    const midBriefFrame = sampleCinemaFrame(track, Math.min(1, brief45.reachProgress + 0.02), {
+      timelineT: Math.min(0.84, brief45ReachT + 0.025),
+      stopReachTimelineT: plan.stopReachTimelineT,
+    });
+    expect(
+      midBriefFrame.stopStates.find((s) => s.code === brief45.code)?.visibilityAlpha
+    ).toBeGreaterThan(0.8);
+
+    // At closing overview (timelineT = 0.95): >= 120m stays + overnight stay remain at 1, < 120m stops fade to 0
+    const closingFrame = sampleCinemaFrame(track, 1.0, {
+      timelineT: 0.95,
+      stopReachTimelineT: plan.stopReachTimelineT,
+    });
+    const byName = new Map(closingFrame.stopStates.map((s) => [s.primaryPlaceName, s]));
+    expect(byName.get('海老名SA')?.visibilityAlpha).toBe(0);
+    expect(byName.get('小田原城')?.visibilityAlpha).toBe(0);
+    expect(byName.get('彫刻の森美術館')?.visibilityAlpha).toBe(1);
+    expect(byName.get('芦ノ湖テラス')?.visibilityAlpha).toBe(1);
+    expect(byName.get('箱根温泉旅館')?.visibilityAlpha).toBe(1);
+
+    // Also verified without timelineT at progress === 1
+    const rawEnd = sampleCinemaFrame(track, 1.0);
+    const rawByName = new Map(rawEnd.stopStates.map((s) => [s.primaryPlaceName, s]));
+    expect(rawByName.get('海老名SA')?.visibilityAlpha).toBe(0);
+    expect(rawByName.get('彫刻の森美術館')?.visibilityAlpha).toBe(1);
+    expect(rawByName.get('箱根温泉旅館')?.visibilityAlpha).toBe(1);
+
+    // 2. Browser Back/Forward History API state helpers
+    const baseNav: AppNavState = {
+      activeTab: 'summary',
+      cinemaSelection: { kind: 'period' },
+      period: { mode: 'year', year: 2025, month: 1 },
+      areaFilter: null,
+      overnightOnly: false,
+      mapModalPref: null,
+    };
+    const modalNav: AppNavState = { ...baseNav, mapModalPref: '北海道' };
+    const outingFilteredNav: AppNavState = {
+      ...baseNav,
+      activeTab: 'outings',
+      areaFilter: { kind: 'place', value: 'ChIJ_test', label: '清水寺' },
+      overnightOnly: true,
+    };
+    const tripCinemaNav: AppNavState = {
+      ...outingFilteredNav,
+      activeTab: 'animation',
+      cinemaSelection: { kind: 'trip', tripId: 'trip-2025-05-03-0' },
+    };
+
+    // Envelope round-trip preserves every field accurately and rejects foreign state
+    for (const s of [baseNav, modalNav, outingFilteredNav, tripCinemaNav]) {
+      const roundTripped = parseHistoryEnvelope(createHistoryEnvelope(s));
+      expect(roundTripped).not.toBeNull();
+      expect(areNavStatesEqual(roundTripped!, s)).toBe(true);
+    }
+    expect(parseHistoryEnvelope(null)).toBeNull();
+    expect(parseHistoryEnvelope({ unrelated: true })).toBeNull();
+    expect(parseHistoryEnvelope({ __odekakeNav: 1, nav: { activeTab: 'bogus' } })).toBeNull();
+
+    // Real user transitions are distinct (trigger pushState for Browser Back)
+    expect(areVisibleNavStatesEqual(baseNav, modalNav)).toBe(false);
+    expect(areVisibleNavStatesEqual(baseNav, outingFilteredNav)).toBe(false);
+    expect(areVisibleNavStatesEqual(outingFilteredNav, tripCinemaNav)).toBe(false);
+
+    // Background cleanup while on settings tab does NOT create phantom Back steps
+    const settingsBefore: AppNavState = { ...tripCinemaNav, activeTab: 'settings' };
+    const settingsAfterCleanup: AppNavState = {
+      ...settingsBefore,
+      cinemaSelection: { kind: 'period' },
+      areaFilter: null,
+    };
+    expect(areNavStatesEqual(settingsBefore, settingsAfterCleanup)).toBe(false);
+    expect(areVisibleNavStatesEqual(settingsBefore, settingsAfterCleanup)).toBe(true);
   });
 });
 
