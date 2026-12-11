@@ -197,6 +197,7 @@ a:focus-visible {
 .header-period-slot {
   order: 3;
   flex: 1 0 100%;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -424,7 +425,51 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.period-controls .segmented {
+  flex: 0 0 auto;
+}
+
+.period-controls .period-stepper-group {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.period-controls .period-select {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+@media (max-width: 520px) {
+  .period-controls {
+    gap: 4px;
+  }
+
+  .period-controls .segmented-btn {
+    padding-left: 8px;
+    padding-right: 8px;
+    font-size: 0.78rem;
+  }
+
+  .period-controls .stepper-btn {
+    width: 28px;
+    height: 32px;
+    flex: 0 0 auto;
+  }
+
+  .period-controls .period-select {
+    padding: 0 16px 0 5px;
+    min-width: 58px;
+    font-size: 0.78rem;
+  }
+
+  .period-controls .period-stepper-group {
+    gap: 3px;
+  }
 }
 
 .stepper-btn {
@@ -3061,6 +3106,25 @@ a:focus-visible {
   background: #050c18;
   display: flex;
   flex-direction: column;
+}
+
+.cinema-tab-shell.cinema-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  animation: cinemaFadeIn 180ms ease-out;
+}
+
+.cinema-tab-shell.cinema-fullscreen .cinema-telemetry-hud {
+  top: calc(14px + env(safe-area-inset-top, 0px));
+}
+
+.cinema-tab-shell.cinema-fullscreen .cinema-top-actions {
+  top: calc(14px + env(safe-area-inset-top, 0px));
+}
+
+.cinema-tab-shell.cinema-fullscreen .cinema-playback-dock {
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
 }
 
 .cinema-tab-shell .cinema-telemetry-hud {

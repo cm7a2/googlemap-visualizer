@@ -1027,7 +1027,8 @@ function clipRawLegsOutsideRadius(
 }
 
 function matchesHiddenCinemaTarget(
-  m: Pick<TripMunicipalitySummary, 'code' | 'municipalityCode' | 'center'>,
+  m: Pick<TripMunicipalitySummary, 'code' | 'municipalityCode' | 'center'> &
+    Partial<Pick<TripMunicipalitySummary, 'placeNames' | 'stays'>>,
   hiddenLocations: ReadonlyArray<HiddenCinemaTarget>
 ): boolean {
   if (hiddenLocations.length === 0) return false;
@@ -1048,6 +1049,16 @@ function matchesHiddenCinemaTarget(
           : 0.5;
       if (haversineKm({ lat: h.lat, lng: h.lng }, m.center) <= radiusKm + 0.05) {
         return true;
+      }
+      // Same-named spot recorded at slightly different coordinates in other outings
+      const label = h.label?.trim();
+      if (label) {
+        const sameName = (n?: string) => {
+          const t = n?.trim();
+          return Boolean(t) && (label === t || label.startsWith(`${t}（`));
+        };
+        if (m.placeNames?.some(sameName)) return true;
+        if (m.stays?.some((s) => sameName(s.placeName))) return true;
       }
     }
   }

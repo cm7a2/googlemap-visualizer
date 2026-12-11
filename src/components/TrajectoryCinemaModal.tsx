@@ -116,6 +116,7 @@ export function TrajectoryCinemaModal({
 
   // Playback state — starts paused at overview until the user presses the center play button
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [autoCamera, setAutoCamera] = useState(true);
   const [rotationMode, setRotationModeState] = useState<CinemaRotationMode>(initialRotationMode);
   const setRotationMode = useCallback(
@@ -215,6 +216,21 @@ export function TrajectoryCinemaModal({
     isExportingRef.current = isExporting;
   }, [isExporting]);
 
+  const isFullscreenRef = useRef(false);
+  useEffect(() => {
+    isFullscreenRef.current = isFullscreen;
+    const t = window.setTimeout(() => mapRef.current?.resize(), 60);
+    if (embedded && isFullscreen) {
+      const prev = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      return () => {
+        window.clearTimeout(t);
+        document.body.style.overflow = prev;
+      };
+    }
+    return () => window.clearTimeout(t);
+  }, [isFullscreen, embedded]);
+
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
@@ -250,6 +266,10 @@ export function TrajectoryCinemaModal({
       if (e.key === 'Escape') {
         if (!embedded) {
           onCloseRef.current?.();
+        } else if (isFullscreenRef.current) {
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+          setIsFullscreen(false);
         } else {
           setSelectedPin(null);
         }
@@ -725,7 +745,15 @@ export function TrajectoryCinemaModal({
       }
       isPlayingRef.current = true;
       setIsPlaying(true);
+      if (embedded) setIsFullscreen(true);
     }
+  };
+
+  const handleExitFullscreen = () => {
+    if (isExporting) return;
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+    setIsFullscreen(false);
   };
 
   const handleReplay = () => {
@@ -942,7 +970,11 @@ export function TrajectoryCinemaModal({
   return (
     <div
       id="trajectory-cinema-modal"
-      className={embedded ? 'cinema-tab-shell' : 'cinema-modal-backdrop'}
+      className={
+        embedded
+          ? `cinema-tab-shell${isFullscreen ? ' cinema-fullscreen' : ''}`
+          : 'cinema-modal-backdrop'
+      }
       role={embedded ? 'region' : 'dialog'}
       aria-modal={embedded ? undefined : 'true'}
       aria-label={`${track.title} の移動軌跡アニメーション`}
@@ -1214,6 +1246,19 @@ export function TrajectoryCinemaModal({
               </button>
             )}
           </div>
+
+          {embedded && isFullscreen && (
+            <button
+              id="btn-exit-fullscreen"
+              type="button"
+              className="cinema-close-circle"
+              aria-label="全画面を終了"
+              disabled={isExporting}
+              onClick={handleExitFullscreen}
+            >
+              <X size={19} aria-hidden="true" />
+            </button>
+          )}
 
           {!embedded && onClose && (
             <button

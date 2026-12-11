@@ -2181,6 +2181,23 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     ])!;
     expect(hiddenBySpot.stops.some((s) => s.code === targetStop.code)).toBe(false);
 
+    // Same-named spot hidden even when the saved coordinates are far from the stop center
+    if (targetStop.primaryPlaceName) {
+      const hiddenByName = buildPeriodOutingTrack(trips2025, home, '2025年のおでかけ軌跡', 5, [
+        {
+          id: 'spot:far',
+          kind: 'spot',
+          label: `${targetStop.primaryPlaceName}（${targetStop.fullLabel}）`,
+          lat: 0,
+          lng: 0,
+          radiusKm: 0.5,
+        },
+      ])!;
+      expect(hiddenByName.stops.some((s) => s.primaryPlaceName === targetStop.primaryPlaceName)).toBe(
+        false
+      );
+    }
+
     // 4. Label-free Pinned Spots builder preserves all stayed spots outside home mask
     const pinned = buildPinnedSpotsFromTrips(trips2025, home, 5);
     expect(pinned.length).toBeGreaterThan(0);
