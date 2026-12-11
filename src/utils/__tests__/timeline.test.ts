@@ -60,7 +60,11 @@ import {
   toCustomNamesMap,
   type ResolvedPlaceEntry,
 } from '../placeNameResolver';
-import { DARK_MAP_PALETTE, buildMapBaseStyle } from '../mapStyles';
+import {
+  DARK_MAP_PALETTE,
+  buildMapBaseStyle,
+  customizeOpenFreeMapStyle,
+} from '../mapStyles';
 import {
   computeSummaryCardMetrics,
   formatDistanceScaleComparison,
@@ -2020,6 +2024,64 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     };
     expect(areNavStatesEqual(settingsBefore, settingsAfterCleanup)).toBe(false);
     expect(areVisibleNavStatesEqual(settingsBefore, settingsAfterCleanup)).toBe(true);
+  });
+
+  it('localizes OpenFreeMap vector styles to Japanese and avoids tile.openstreetmap.org in fallback styles', () => {
+    const mockStyle = {
+      version: 8,
+      sources: { openmaptiles: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' } },
+      layers: [
+        { id: 'background', type: 'background', paint: { 'background-color': '#111111' } },
+        { id: 'water', type: 'fill', source: 'openmaptiles', paint: { 'fill-color': '#222222' } },
+        {
+          id: 'label_city',
+          type: 'symbol',
+          source: 'openmaptiles',
+          layout: { 'text-field': ['coalesce', ['get', 'name_en'], ['get', 'name']] },
+        },
+        {
+          id: 'highway_shield_motorway',
+          type: 'symbol',
+          source: 'openmaptiles',
+          layout: { 'text-field': ['get', 'ref'] },
+        },
+      ],
+    };
+
+    const darkLocalized = customizeOpenFreeMapStyle(
+      mockStyle as unknown as Parameters<typeof customizeOpenFreeMapStyle>[0],
+      'dark'
+    );
+    const layers = darkLocalized.layers;
+    const bgLayer = layers.find((l) => l.id === 'background');
+    const waterLayer = layers.find((l) => l.id === 'water');
+    const cityLayer = layers.find((l) => l.id === 'label_city');
+    const shieldLayer = layers.find((l) => l.id === 'highway_shield_motorway');
+
+    expect((bgLayer as { paint?: Record<string, unknown> })?.paint?.['background-color']).toBe(
+      '#162338'
+    );
+    expect((waterLayer as { paint?: Record<string, unknown> })?.paint?.['fill-color']).toBe(
+      '#050c18'
+    );
+    expect(
+      (cityLayer as { layout?: Record<string, unknown> })?.layout?.['text-field']
+    ).toEqual(['coalesce', ['get', 'name:ja'], ['get', 'name:nonlatin'], ['get', 'name']]);
+    // Highway route shield (`ref`) is untouched
+    expect(
+      (shieldLayer as { layout?: Record<string, unknown> })?.layout?.['text-field']
+    ).toEqual(['get', 'ref']);
+
+    // Verify zero tile.openstreetmap.org in any fallback style and GSI tiles used for light/detail
+    for (const theme of ['dark', 'light', 'detail'] as const) {
+      for (const variant of ['cinema', 'overview'] as const) {
+        const serialized = JSON.stringify(buildMapBaseStyle(theme, variant));
+        expect(serialized).not.toContain('tile.openstreetmap.org');
+        if (theme !== 'dark') {
+          expect(serialized).toContain('cyberjapandata.gsi.go.jp');
+        }
+      }
+    }
   });
 });
 

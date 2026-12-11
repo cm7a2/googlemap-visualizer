@@ -5,15 +5,12 @@ import {
   EyeOff,
   FolderOpen,
   Home,
-  Layers,
   MapPin,
-  Moon,
   Orbit,
   Plus,
   RotateCcw,
   Search,
   Shield,
-  Sun,
   Trash2,
   X,
 } from 'lucide-react';
@@ -37,7 +34,6 @@ import {
 import type { ResolvedPlaceEntry } from '../utils/placeNameResolver';
 import { PlaceNameSettingsCard } from './PlaceNameSettingsCard';
 import type {
-  CinemaMapTheme,
   CinemaPlaybackSpeed,
   CinemaRotationMode,
 } from './TrajectoryCinemaModal';
@@ -95,8 +91,6 @@ interface SettingsViewProps {
   hideHomeVicinity: boolean;
   onToggleHideHomeVicinity: () => void;
   // Cinema animation defaults
-  cinemaTheme: CinemaMapTheme;
-  onChangeCinemaTheme: (theme: CinemaMapTheme) => void;
   cinemaSpeed: CinemaPlaybackSpeed;
   onChangeCinemaSpeed: (speed: CinemaPlaybackSpeed) => void;
   cinemaRotation: CinemaRotationMode;
@@ -378,8 +372,6 @@ export function SettingsView({
   onImportPlaceNames,
   hideHomeVicinity,
   onToggleHideHomeVicinity,
-  cinemaTheme,
-  onChangeCinemaTheme,
   cinemaSpeed,
   onChangeCinemaSpeed,
   cinemaRotation,
@@ -743,54 +735,10 @@ export function SettingsView({
               軌跡アニメーション設定
             </h2>
             <p className="card-subtitle">
-              軌跡マップの見た目・カメラ動作・再生速度の既定設定を変更できます
+              カメラ動作・再生速度の既定設定を変更できます
             </p>
           </div>
         </div>
-
-        <div className="settings-row-item">
-          <div className="settings-row-text">
-            <strong>軌跡マップのスタイル</strong>
-            <span>アニメーション再生・動画書き出しで使用する地図テーマ</span>
-          </div>
-          <div className="segmented" role="tablist" aria-label="地図テーマ">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={cinemaTheme === 'dark'}
-              className={`segmented-btn ${cinemaTheme === 'dark' ? 'active' : ''}`}
-              style={{ padding: '5px 10px', minHeight: 30, fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-              onClick={() => onChangeCinemaTheme('dark')}
-            >
-              <Moon size={12} aria-hidden="true" />
-              ナイト
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={cinemaTheme === 'light'}
-              className={`segmented-btn ${cinemaTheme === 'light' ? 'active' : ''}`}
-              style={{ padding: '5px 10px', minHeight: 30, fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-              onClick={() => onChangeCinemaTheme('light')}
-            >
-              <Sun size={12} aria-hidden="true" />
-              ライト
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={cinemaTheme === 'detail'}
-              className={`segmented-btn ${cinemaTheme === 'detail' ? 'active' : ''}`}
-              style={{ padding: '5px 10px', minHeight: 30, fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-              onClick={() => onChangeCinemaTheme('detail')}
-            >
-              <Layers size={12} aria-hidden="true" />
-              詳細
-            </button>
-          </div>
-        </div>
-
-        <div className="settings-divider" />
 
         <div className="settings-row-item">
           <div className="settings-row-text">

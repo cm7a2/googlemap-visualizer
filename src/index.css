@@ -3077,6 +3077,32 @@ a:focus-visible {
   bottom: 14px;
 }
 
+.cinema-modal-backdrop .maplibregl-ctrl-attrib,
+.cinema-modal-backdrop .maplibregl-ctrl-attrib.maplibregl-compact,
+.cinema-tab-shell .maplibregl-ctrl-attrib,
+.cinema-tab-shell .maplibregl-ctrl-attrib.maplibregl-compact {
+  background-color: rgba(10, 17, 30, 0.76);
+  color: rgba(203, 213, 225, 0.88);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 999px;
+  font-size: 0.66rem;
+}
+
+.cinema-modal-backdrop .maplibregl-ctrl-attrib a,
+.cinema-tab-shell .maplibregl-ctrl-attrib a {
+  color: rgba(203, 213, 225, 0.92);
+}
+
+.cinema-modal-backdrop .maplibregl-ctrl-attrib-button,
+.cinema-modal-backdrop .maplibregl-ctrl-attrib.maplibregl-compact-show .maplibregl-ctrl-attrib-button,
+.cinema-tab-shell .maplibregl-ctrl-attrib-button,
+.cinema-tab-shell .maplibregl-ctrl-attrib.maplibregl-compact-show .maplibregl-ctrl-attrib-button {
+  background-color: transparent;
+  filter: invert(1) opacity(0.8);
+}
+
 @media (max-width: 640px) {
   .cinema-tab-shell .cinema-telemetry-hud {
     top: 10px;

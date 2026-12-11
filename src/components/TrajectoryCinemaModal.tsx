@@ -3,15 +3,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
-  Layers,
   Loader2,
-  Moon,
   Orbit,
   Pause,
   Play,
   RotateCcw,
   Share2,
-  Sun,
   Video,
   X,
 } from 'lucide-react';
@@ -45,7 +42,12 @@ import {
   type RenderedCalloutHit,
 } from '../utils/cinemaCanvasRenderer';
 import { formatDurationMin, formatStayWindowJP } from '../utils/format';
-import { buildMapBaseStyle, type MapTheme } from '../utils/mapStyles';
+import {
+  buildMapBaseStyle,
+  findFirstSymbolLayerId,
+  loadMapStyle,
+  type MapTheme,
+} from '../utils/mapStyles';
 import { buildVisitedMunicipalitiesGeoJson } from '../utils/municipalityLookup';
 import {
   sampleCinemaFrame,
@@ -79,8 +81,6 @@ interface TrajectoryCinemaModalProps {
   track: AnimatedOutingTrack;
   homeBase: HomeBaseInfo | null;
   outingNav?: CinemaOutingNav;
-  initialTheme?: CinemaMapTheme;
-  onThemeChange?: (theme: CinemaMapTheme) => void;
   initialSpeed?: CinemaPlaybackSpeed;
   onSpeedChange?: (speed: CinemaPlaybackSpeed) => void;
   initialRotationMode?: CinemaRotationMode;
@@ -97,8 +97,6 @@ export function TrajectoryCinemaModal({
   track,
   homeBase,
   outingNav,
-  initialTheme = 'dark',
-  onThemeChange,
   initialSpeed = 1,
   onSpeedChange,
   initialRotationMode = 'dynamic',
@@ -113,14 +111,6 @@ export function TrajectoryCinemaModal({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const styleReadyRef = useRef(false);
 
-  const [theme, setThemeState] = useState<MapTheme>(initialTheme);
-  const setTheme = useCallback(
-    (next: MapTheme) => {
-      setThemeState(next);
-      onThemeChange?.(next);
-    },
-    [onThemeChange]
-  );
   const [styleLoadedTick, setStyleLoadedTick] = useState(0);
   const [mapError, setMapError] = useState<string | null>(null);
 
@@ -205,7 +195,6 @@ export function TrajectoryCinemaModal({
   const isExportingRef = useRef(false);
   const onCloseRef = useRef(onClose);
   const speedRef = useRef<PlaybackSpeed>(initialSpeed);
-  const themeRef = useRef<MapTheme>(initialTheme);
   const rafRef = useRef<number | null>(null);
   const lastFrameMsRef = useRef(0);
   const smoothedDtRef = useRef(16.67);
@@ -235,10 +224,6 @@ export function TrajectoryCinemaModal({
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
-
-  useEffect(() => {
-    themeRef.current = theme;
-  }, [theme]);
 
   // Visited municipality choropleth GeoJSON for this track
   const choroplethGeo = useMemo(() => {
@@ -336,7 +321,7 @@ export function TrajectoryCinemaModal({
         frame,
         homeBase,
         project: (lngLat) => map.project(lngLat),
-        isDark: themeRef.current === 'dark',
+        isDark: true,
         clockMs,
         scaleFactor: 1,
         fixedCalloutOffsets: fixedCalloutsRef.current,
@@ -415,9 +400,14 @@ export function TrajectoryCinemaModal({
     return true;
   }, []);
 
-  // Initialize fullscreen MapLibre GL map (oblique bird's-eye angle + 3-phase cinema camera + preserveDrawingBuffer)
+  // Initialize fullscreen MapLibre GL map (dark-only OpenFreeMap vector tiles + automatic GSI fallback)
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
+
+    let cancelled = false;
+    let map: maplibregl.Map | null = null;
+    let fellBackToGsi = false;
+    const abortController = new AbortController();
 
     styleReadyRef.current = false;
     overviewPoseRef.current = null;
@@ -430,161 +420,178 @@ export function TrajectoryCinemaModal({
     const OVERVIEW_PITCH = 18;
     const OVERVIEW_BEARING = 0;
 
-    let map: maplibregl.Map;
-    try {
-      map = new maplibregl.Map({
-        container: mapContainerRef.current,
-        style: buildMapBaseStyle(themeRef.current, 'cinema'),
-        center: [137.8, 36.2],
-        zoom: 5.2,
-        pitch: OVERVIEW_PITCH,
-        bearing: OVERVIEW_BEARING,
-        maxPitch: 68,
-        fadeDuration: 0,
-        refreshExpiredTiles: false,
-        maxTileCacheSize: 96,
-        attributionControl: false,
-        canvasContextAttributes: {
-          preserveDrawingBuffer: true,
-          antialias: true,
-        },
-      });
-    } catch {
-      queueMicrotask(() =>
-        setMapError('お使いのブラウザ環境ではWebGLマップを表示できませんでした。')
-      );
-      return;
-    }
+    void loadMapStyle('dark', 'cinema', abortController.signal).then((initialStyle) => {
+      if (cancelled || !mapContainerRef.current) return;
 
-    map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'bottom-right');
-
-    const fitTrackCameraAndPlan = () => {
-      const [[minLng, minLat], [maxLng, maxLat]] = track.bounds;
-      const b = new maplibregl.LngLatBounds([minLng, minLat], [maxLng, maxLat]);
-      if (b.isEmpty()) return;
-
-      const isNarrow = window.innerWidth < 640;
-      const padding = {
-        top: isNarrow ? 182 : 132,
-        bottom: isNarrow ? 132 : 120,
-        left: isNarrow ? 44 : 112,
-        right: isNarrow ? 44 : 96,
-      };
-      const cam = map.cameraForBounds(b, {
-        padding,
-        maxZoom: 10.8,
-      });
-
-      if (cam && cam.center) {
-        const adjustedZoom = Math.max(2, (cam.zoom ?? 6) - (isNarrow ? 0.34 : 0.26));
-        map.jumpTo({
-          center: cam.center,
-          zoom: adjustedZoom,
+      let instance: maplibregl.Map;
+      try {
+        instance = new maplibregl.Map({
+          container: mapContainerRef.current,
+          style: initialStyle,
+          center: [137.8, 36.2],
+          zoom: 5.2,
           pitch: OVERVIEW_PITCH,
           bearing: OVERVIEW_BEARING,
+          maxPitch: 68,
+          fadeDuration: 0,
+          refreshExpiredTiles: false,
+          maxTileCacheSize: 96,
+          attributionControl: false,
+          canvasContextAttributes: {
+            preserveDrawingBuffer: true,
+            antialias: true,
+          },
         });
-      } else {
-        map.fitBounds(b, {
+      } catch {
+        setMapError('お使いのブラウザ環境ではWebGLマップを表示できませんでした。');
+        return;
+      }
+      map = instance;
+
+      instance.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-left');
+      instance.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'bottom-right');
+
+      const fitTrackCameraAndPlan = () => {
+        const [[minLng, minLat], [maxLng, maxLat]] = track.bounds;
+        const b = new maplibregl.LngLatBounds([minLng, minLat], [maxLng, maxLat]);
+        if (b.isEmpty()) return;
+
+        const isNarrow = window.innerWidth < 640;
+        const padding = {
+          top: isNarrow ? 182 : 132,
+          bottom: isNarrow ? 132 : 120,
+          left: isNarrow ? 44 : 112,
+          right: isNarrow ? 44 : 96,
+        };
+        const cam = instance.cameraForBounds(b, {
           padding,
           maxZoom: 10.8,
+        });
+
+        if (cam && cam.center) {
+          const adjustedZoom = Math.max(2, (cam.zoom ?? 6) - (isNarrow ? 0.34 : 0.26));
+          instance.jumpTo({
+            center: cam.center,
+            zoom: adjustedZoom,
+            pitch: OVERVIEW_PITCH,
+            bearing: OVERVIEW_BEARING,
+          });
+        } else {
+          instance.fitBounds(b, {
+            padding,
+            maxZoom: 10.8,
+            pitch: OVERVIEW_PITCH,
+            bearing: OVERVIEW_BEARING,
+            duration: 0,
+          });
+        }
+
+        const ovCenter = instance.getCenter();
+        const overviewPose: CameraPose = {
+          lng: ovCenter.lng,
+          lat: ovCenter.lat,
+          zoom: instance.getZoom(),
           pitch: OVERVIEW_PITCH,
           bearing: OVERVIEW_BEARING,
-          duration: 0,
-        });
-      }
-
-      const ovCenter = map.getCenter();
-      const overviewPose: CameraPose = {
-        lng: ovCenter.lng,
-        lat: ovCenter.lat,
-        zoom: map.getZoom(),
-        pitch: OVERVIEW_PITCH,
-        bearing: OVERVIEW_BEARING,
-      };
-      const canvas = overlayCanvasRef.current;
-      const cssW = canvas?.clientWidth || window.innerWidth;
-      const cssH = canvas?.clientHeight || window.innerHeight;
-      overviewPoseRef.current = overviewPose;
-      lastCameraPoseRef.current = overviewPose;
-      cameraPlanRef.current = buildCinemaCameraPlan(
-        track,
-        overviewPose,
-        {
-          width: cssW,
-          height: cssH,
-        },
-        rotationModeRef.current
-      );
-
-      // Pre-solve fixed callout relative offsets ONCE at the full-overview framing so labels never flip during zoom/pan!
-      if (canvas) {
-        const ctx = canvas.getContext('2d');
-        if (ctx && cssW > 0 && cssH > 0) {
-          const fontSize = Math.max(10, Math.round(cssW < 460 ? 10.5 : 11.5));
-          ctx.save();
-          ctx.font = `600 ${fontSize}px "Noto Sans JP", "Plus Jakarta Sans", sans-serif`;
-          fixedCalloutsRef.current = buildFixedCalloutOffsets({
-            stops: track.stops.map((stop) => ({
-              stop,
-              pt: map.project([stop.center.lng, stop.center.lat]),
-            })),
+        };
+        const canvas = overlayCanvasRef.current;
+        const cssW = canvas?.clientWidth || window.innerWidth;
+        const cssH = canvas?.clientHeight || window.innerHeight;
+        overviewPoseRef.current = overviewPose;
+        lastCameraPoseRef.current = overviewPose;
+        cameraPlanRef.current = buildCinemaCameraPlan(
+          track,
+          overviewPose,
+          {
             width: cssW,
             height: cssH,
-            scaleFactor: 1,
-            measureTextWidth: (label) => ctx.measureText(label).width,
-          });
-          ctx.restore();
+          },
+          rotationModeRef.current
+        );
+
+        // Pre-solve fixed callout relative offsets ONCE at the full-overview framing so labels never flip during zoom/pan!
+        if (canvas) {
+          const ctx = canvas.getContext('2d');
+          if (ctx && cssW > 0 && cssH > 0) {
+            const fontSize = Math.max(10, Math.round(cssW < 460 ? 10.5 : 11.5));
+            ctx.save();
+            ctx.font = `600 ${fontSize}px "Noto Sans JP", "Plus Jakarta Sans", sans-serif`;
+            fixedCalloutsRef.current = buildFixedCalloutOffsets({
+              stops: track.stops.map((stop) => ({
+                stop,
+                pt: instance.project([stop.center.lng, stop.center.lat]),
+              })),
+              width: cssW,
+              height: cssH,
+              scaleFactor: 1,
+              measureTextWidth: (label) => ctx.measureText(label).width,
+            });
+            ctx.restore();
+          }
         }
-      }
-    };
+      };
 
-    map.on('style.load', () => {
-      styleReadyRef.current = true;
-      if (!hasFittedOnce) {
-        hasFittedOnce = true;
-        fitTrackCameraAndPlan();
-      }
-      setStyleLoadedTick((n) => n + 1);
+      instance.on('style.load', () => {
+        styleReadyRef.current = true;
+        if (!hasFittedOnce) {
+          hasFittedOnce = true;
+          fitTrackCameraAndPlan();
+        }
+        setStyleLoadedTick((n) => n + 1);
+      });
+
+      instance.on('load', () => {
+        if (!hasFittedOnce) {
+          hasFittedOnce = true;
+          fitTrackCameraAndPlan();
+        }
+        renderOverlayFrame(progressRef.current, performance.now(), true);
+      });
+
+      // Automatic GSI fallback if OpenFreeMap vector source fails at runtime
+      instance.on('error', (ev) => {
+        const srcId = (ev as { sourceId?: string }).sourceId;
+        if (!fellBackToGsi && srcId === 'openmaptiles') {
+          fellBackToGsi = true;
+          styleReadyRef.current = false;
+          instance.setStyle(buildMapBaseStyle('dark', 'cinema'));
+        }
+      });
+
+      // Yield auto-camera immediately if the user manually pans, zooms, or rotates the map
+      const yieldAutoCamera = (e: { originalEvent?: unknown }) => {
+        if (e.originalEvent && autoCameraRef.current && !isExportingRef.current) {
+          autoCameraRef.current = false;
+          setAutoCamera(false);
+        }
+      };
+      instance.on('dragstart', yieldAutoCamera);
+      instance.on('wheel', yieldAutoCamera);
+      instance.on('rotatestart', yieldAutoCamera);
+      instance.on('pitchstart', yieldAutoCamera);
+
+      // 0-frame lockstep: redraw 2D glowing overlay immediately whenever WebGL finishes painting a frame!
+      const syncOnRender = () => {
+        if (isExportingRef.current) return;
+        const drawT = autoCameraRef.current ? cameraTimelineTRef.current : progressRef.current;
+        renderOverlayFrame(drawT, performance.now(), false);
+      };
+      instance.on('render', syncOnRender);
+      instance.on('resize', () => {
+        if (!isExportingRef.current && autoCameraRef.current) {
+          fitTrackCameraAndPlan();
+        }
+        syncOnRender();
+      });
+
+      mapRef.current = instance;
     });
 
-    map.on('load', () => {
-      if (!hasFittedOnce) {
-        hasFittedOnce = true;
-        fitTrackCameraAndPlan();
-      }
-      renderOverlayFrame(progressRef.current, performance.now(), true);
-    });
-
-    // Yield auto-camera immediately if the user manually pans, zooms, or rotates the map
-    const yieldAutoCamera = (e: { originalEvent?: unknown }) => {
-      if (e.originalEvent && autoCameraRef.current && !isExportingRef.current) {
-        autoCameraRef.current = false;
-        setAutoCamera(false);
-      }
-    };
-    map.on('dragstart', yieldAutoCamera);
-    map.on('wheel', yieldAutoCamera);
-    map.on('rotatestart', yieldAutoCamera);
-    map.on('pitchstart', yieldAutoCamera);
-
-    // 0-frame lockstep: redraw 2D glowing overlay immediately whenever WebGL finishes painting a frame!
-    const syncOnRender = () => {
-      if (isExportingRef.current) return;
-      const drawT = autoCameraRef.current ? cameraTimelineTRef.current : progressRef.current;
-      renderOverlayFrame(drawT, performance.now(), false);
-    };
-    map.on('render', syncOnRender);
-    map.on('resize', () => {
-      if (!isExportingRef.current && autoCameraRef.current) {
-        fitTrackCameraAndPlan();
-      }
-      syncOnRender();
-    });
-
-    mapRef.current = map;
     return () => {
+      cancelled = true;
+      abortController.abort();
       styleReadyRef.current = false;
-      map.remove();
+      map?.remove();
       mapRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -610,26 +617,16 @@ export function TrajectoryCinemaModal({
     renderOverlayFrame(progressRef.current, performance.now(), false);
   }, [rotationMode, track, applyCameraForTimeline, renderOverlayFrame]);
 
-  // Switch theme inside cinema modal
-  const prevThemeRef = useRef<MapTheme>(theme);
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || prevThemeRef.current === theme) return;
-    prevThemeRef.current = theme;
-    styleReadyRef.current = false;
-    map.setStyle(buildMapBaseStyle(theme, 'cinema'));
-  }, [theme]);
-
-  // Add visited municipality polygons onto the cinema MapLibre style
+  // Add visited municipality polygons onto the cinema MapLibre style (underneath vector place labels!)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReadyRef.current) return;
 
-    const isDark = theme === 'dark';
     const src = map.getSource('cinema-munis') as maplibregl.GeoJSONSource | undefined;
     if (src) {
       src.setData(choroplethGeo);
     } else {
+      const beforeId = findFirstSymbolLayerId(map);
       map.addSource('cinema-munis', {
         type: 'geojson',
         data: choroplethGeo,
@@ -637,29 +634,35 @@ export function TrajectoryCinemaModal({
         tolerance: 0.6,
         buffer: 24,
       });
-      map.addLayer({
-        id: 'cinema-munis-fill',
-        type: 'fill',
-        source: 'cinema-munis',
-        paint: {
-          'fill-color': isDark ? '#14b8a6' : '#0d9488',
-          'fill-opacity': isDark ? 0.36 : 0.28,
+      map.addLayer(
+        {
+          id: 'cinema-munis-fill',
+          type: 'fill',
+          source: 'cinema-munis',
+          paint: {
+            'fill-color': '#14b8a6',
+            'fill-opacity': 0.34,
+          },
         },
-      });
-      map.addLayer({
-        id: 'cinema-munis-outline',
-        type: 'line',
-        source: 'cinema-munis',
-        paint: {
-          'line-color': isDark ? '#2dd4bf' : '#0f766e',
-          'line-width': 1.2,
-          'line-opacity': isDark ? 0.72 : 0.55,
+        beforeId
+      );
+      map.addLayer(
+        {
+          id: 'cinema-munis-outline',
+          type: 'line',
+          source: 'cinema-munis',
+          paint: {
+            'line-color': '#2dd4bf',
+            'line-width': 1.2,
+            'line-opacity': 0.72,
+          },
         },
-      });
+        beforeId
+      );
     }
 
     renderOverlayFrame(progressRef.current, performance.now(), false);
-  }, [styleLoadedTick, theme, choroplethGeo, renderOverlayFrame]);
+  }, [styleLoadedTick, choroplethGeo, renderOverlayFrame]);
 
   // Continuous 60fps requestAnimationFrame loop driving smooth 3-phase cinema camera & glowing trajectory
   useEffect(() => {
@@ -835,7 +838,7 @@ export function TrajectoryCinemaModal({
         map,
         track,
         homeBase,
-        isDark: theme === 'dark',
+        isDark: true,
         aspect: videoAspect,
         speed,
         rotationMode,
@@ -1164,7 +1167,7 @@ export function TrajectoryCinemaModal({
           )}
         </div>
 
-        {/* TOP-RIGHT CONTROLS: Theme, Video Download, Period Switch / Close */}
+        {/* TOP-RIGHT CONTROLS: Video Download, Period Switch / Close */}
         <div className="cinema-top-actions">
           {embedded && !track.isPeriodTrack && onSwitchToPeriod && (
             <button
@@ -1178,45 +1181,6 @@ export function TrajectoryCinemaModal({
               <span>{periodSwitchLabel ?? '期間全体へ'}</span>
             </button>
           )}
-
-          <div className="cinema-glass-group" role="tablist" aria-label="地図スタイル">
-            <button
-              id="cinema-theme-dark"
-              type="button"
-              role="tab"
-              aria-selected={theme === 'dark'}
-              className={`cinema-pill-btn ${theme === 'dark' ? 'active' : ''}`}
-              disabled={isExporting}
-              onClick={() => setTheme('dark')}
-            >
-              <Moon size={13} aria-hidden="true" />
-              <span>ナイト</span>
-            </button>
-            <button
-              id="cinema-theme-light"
-              type="button"
-              role="tab"
-              aria-selected={theme === 'light'}
-              className={`cinema-pill-btn ${theme === 'light' ? 'active' : ''}`}
-              disabled={isExporting}
-              onClick={() => setTheme('light')}
-            >
-              <Sun size={13} aria-hidden="true" />
-              <span>ライト</span>
-            </button>
-            <button
-              id="cinema-theme-detail"
-              type="button"
-              role="tab"
-              aria-selected={theme === 'detail'}
-              className={`cinema-pill-btn ${theme === 'detail' ? 'active' : ''}`}
-              disabled={isExporting}
-              onClick={() => setTheme('detail')}
-            >
-              <Layers size={13} aria-hidden="true" />
-              <span>詳細</span>
-            </button>
-          </div>
 
           <div className="cinema-glass-group cinema-export-group">
             <select

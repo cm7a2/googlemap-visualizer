@@ -17,7 +17,6 @@ import { SummaryDashboard } from './components/SummaryDashboard';
 import { SummaryImageCard } from './components/SummaryImageCard';
 import {
   TrajectoryCinemaModal,
-  type CinemaMapTheme,
   type CinemaOutingNav,
   type CinemaPlaybackSpeed,
   type CinemaRotationMode,
@@ -119,7 +118,6 @@ export default function App() {
   );
   const [excludeWorkplaces, setExcludeWorkplaces] = useState(initialSettings.excludeWorkplaces);
   const [hideHomeVicinity, setHideHomeVicinity] = useState(initialSettings.hideHomeVicinity);
-  const [cinemaTheme, setCinemaTheme] = useState<CinemaMapTheme>(initialSettings.cinemaTheme);
   const [cinemaSpeed, setCinemaSpeed] = useState<CinemaPlaybackSpeed>(initialSettings.cinemaSpeed);
   const [cinemaRotation, setCinemaRotation] = useState<CinemaRotationMode>(
     initialSettings.cinemaRotation
@@ -142,11 +140,11 @@ export default function App() {
       thresholdKm,
       excludeWorkplaces,
       hideHomeVicinity,
-      cinemaTheme,
+      cinemaTheme: 'dark',
       cinemaSpeed,
       cinemaRotation,
     });
-  }, [thresholdKm, excludeWorkplaces, hideHomeVicinity, cinemaTheme, cinemaSpeed, cinemaRotation]);
+  }, [thresholdKm, excludeWorkplaces, hideHomeVicinity, cinemaSpeed, cinemaRotation]);
 
   useEffect(() => {
     const el = headerRef.current;
@@ -853,8 +851,6 @@ export default function App() {
               track={activeCinemaTrack}
               homeBase={hideHomeVicinity ? null : homeBase}
               outingNav={cinemaOutingNav}
-              initialTheme={cinemaTheme}
-              onThemeChange={setCinemaTheme}
               initialSpeed={cinemaSpeed}
               onSpeedChange={setCinemaSpeed}
               initialRotationMode={cinemaRotation}
@@ -1020,8 +1016,6 @@ export default function App() {
               onImportPlaceNames={handleImportPlaceNames}
               hideHomeVicinity={hideHomeVicinity}
               onToggleHideHomeVicinity={() => setHideHomeVicinity((v) => !v)}
-              cinemaTheme={cinemaTheme}
-              onChangeCinemaTheme={setCinemaTheme}
               cinemaSpeed={cinemaSpeed}
               onChangeCinemaSpeed={setCinemaSpeed}
               cinemaRotation={cinemaRotation}

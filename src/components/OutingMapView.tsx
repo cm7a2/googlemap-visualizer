@@ -16,7 +16,12 @@ import {
 } from '../types/timeline';
 import type { HomeBaseInfo, OutingAreaSummary } from '../utils/analytics';
 import { formatDateRangeJP, formatDurationMin, formatStayWindowJP } from '../utils/format';
-import { buildMapBaseStyle, type MapTheme } from '../utils/mapStyles';
+import {
+  buildMapBaseStyle,
+  findFirstSymbolLayerId,
+  loadMapStyle,
+  type MapTheme,
+} from '../utils/mapStyles';
 import {
   buildVisitedMunicipalitiesGeoJson,
   getMunicipalityBounds,
@@ -213,141 +218,172 @@ export function OutingMapView({
     outingAreasByCodeRef.current = new Map(outingAreas.map((a) => [a.code, a]));
   }, [outingAreas]);
 
-  // Initialize MapLibre GL once
+  const themeRef = useRef<MapTheme>(theme);
   useEffect(() => {
-    if (!containerRef.current || mapRef.current) return;
+    themeRef.current = theme;
+  }, [theme]);
+  const fallbackAppliedRef = useRef(false);
 
-    try {
-      styleReadyRef.current = false;
-      const map = new maplibregl.Map({
-        container: containerRef.current,
-        style: buildMapBaseStyle(theme, 'overview'),
-        center: [137.8, 36.2],
-        zoom: 5.2,
-        pitch: 36,
-        bearing: -6,
-        maxPitch: 60,
-        attributionControl: false,
-      });
+  // Initialize MapLibre GL once with OpenFreeMap vector tiles (+ automatic GSI fallback)
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || mapRef.current) return;
 
-      map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-left');
-      map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right');
+    const abortController = new AbortController();
+    let disposed = false;
+    let map: maplibregl.Map | null = null;
 
-      map.on('style.load', () => {
-        styleReadyRef.current = true;
-        setStyleLoadedTick((n) => n + 1);
-      });
+    const initMap = async () => {
+      try {
+        const initialStyle = await loadMapStyle(themeRef.current, 'overview', abortController.signal);
+        if (disposed || !containerRef.current) return;
 
-      const buildStaysPopupHtml = (code: string, fallbackRange: string) => {
-        const area = outingAreasByCodeRef.current.get(code);
-        if (!area || area.stays.length === 0) {
-          return fallbackRange
-            ? `<div class="ml-popup-date">${escapeHtml(fallbackRange)}</div>`
-            : '';
-        }
-        const preferred = area.stays.filter((s) => s.isOvernight);
-        const list = (preferred.length > 0 ? preferred : area.stays).slice(0, 4);
-        const rows = list
-          .map(
-            (s) =>
-              `<div class="ml-popup-date">${escapeHtml(formatStayWindowJP(s.startMs, s.endMs))}（${escapeHtml(formatDurationMin(s.durationMin))}）</div>`
-          )
-          .join('');
-        const more =
-          area.stays.length > list.length
-            ? `<div class="ml-popup-date" style="opacity:0.75;">ほか ${area.stays.length - list.length}件の滞在</div>`
-            : '';
-        return rows + more;
-      };
-
-      map.on('click', 'muni-bubbles-core', (e) => {
-        const feat = e.features?.[0];
-        if (!feat || !feat.properties) return;
-        const p = feat.properties as Record<string, unknown>;
-        const geom = feat.geometry as GeoJSON.Point;
-        const coords = geom.coordinates as [number, number];
-        const code = String(p.code ?? '');
-
-        if (onSelectAreaCode && code) {
-          onSelectAreaCode(code);
-        }
-
-        const stayBadge = p.isOvernight
-          ? `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:rgba(249,115,22,0.16);color:#ea580c;font-size:0.7rem;font-weight:700;vertical-align:middle;">宿泊</span>`
-          : `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:rgba(15,118,110,0.14);color:#0f766e;font-size:0.7rem;font-weight:700;vertical-align:middle;">滞在</span>`;
-
-        popupRef.current?.remove();
-        popupRef.current = new maplibregl.Popup({ offset: 14, closeButton: true })
-          .setLngLat(coords)
-          .setHTML(
-            `<div class="ml-popup">
-              <div class="ml-popup-title">${escapeHtml(String(p.fullLabel ?? ''))}${stayBadge}</div>
-              <div class="ml-popup-metrics">
-                滞在合計 <strong>${escapeHtml(formatDurationMin(Number(p.durationMin ?? 0)))}</strong>
-                · おでかけ ${Number(p.outingCount ?? 1)}回
-              </div>
-              ${buildStaysPopupHtml(code, String(p.dateRange ?? ''))}
-            </div>`
-          )
-          .addTo(map);
-      });
-
-      map.on('click', 'visited-munis-fill', (e) => {
-        if (
-          map.getLayer('muni-bubbles-core') &&
-          map.queryRenderedFeatures(e.point, { layers: ['muni-bubbles-core'] }).length > 0
-        ) {
-          return;
-        }
-        const feat = e.features?.[0];
-        if (!feat || !feat.properties) return;
-        const p = feat.properties as Record<string, unknown>;
-        const code = String(p.code ?? '');
-        popupRef.current?.remove();
-        popupRef.current = new maplibregl.Popup({ offset: 12, closeButton: true })
-          .setLngLat(e.lngLat)
-          .setHTML(
-            `<div class="ml-popup">
-              <div class="ml-popup-title">${escapeHtml(String(p.fullLabel ?? ''))}</div>
-              <div class="ml-popup-metrics">
-                滞在 <strong>${escapeHtml(formatDurationMin(Number(p.durationMin ?? 0)))}</strong>
-                · ${Number(p.visitCount ?? 0)}回訪問
-              </div>
-              ${buildStaysPopupHtml(code, '')}
-            </div>`
-          )
-          .addTo(map);
-      });
-
-      const setPointer = () => {
-        map.getCanvas().style.cursor = 'pointer';
-      };
-      const clearPointer = () => {
-        map.getCanvas().style.cursor = '';
-      };
-      map.on('mouseenter', 'visited-munis-fill', setPointer);
-      map.on('mouseleave', 'visited-munis-fill', clearPointer);
-      map.on('mouseenter', 'muni-bubbles-core', setPointer);
-      map.on('mouseleave', 'muni-bubbles-core', clearPointer);
-
-      map.on('error', (e) => {
-        if (e.error && /webgl/i.test(String(e.error.message))) {
-          setMapError('WebGL地図の初期化に失敗しました。ブラウザ設定をご確認ください。');
-        }
-      });
-
-      mapRef.current = map;
-      return () => {
         styleReadyRef.current = false;
-        popupRef.current?.remove();
-        map.remove();
-        mapRef.current = null;
-      };
-    } catch {
-      queueMicrotask(() =>
-        setMapError('お使いのブラウザ環境ではWebGLマップを表示できませんでした。')
-      );
-    }
+        fallbackAppliedRef.current = false;
+        const instance = new maplibregl.Map({
+          container: containerRef.current,
+          style: initialStyle,
+          center: [137.8, 36.2],
+          zoom: 5.2,
+          pitch: 36,
+          bearing: -6,
+          maxPitch: 60,
+          attributionControl: false,
+        });
+        map = instance;
+
+        instance.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-left');
+        instance.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right');
+
+        instance.on('style.load', () => {
+          styleReadyRef.current = true;
+          setStyleLoadedTick((n) => n + 1);
+        });
+
+        const buildStaysPopupHtml = (code: string, fallbackRange: string) => {
+          const area = outingAreasByCodeRef.current.get(code);
+          if (!area || area.stays.length === 0) {
+            return fallbackRange
+              ? `<div class="ml-popup-date">${escapeHtml(fallbackRange)}</div>`
+              : '';
+          }
+          const preferred = area.stays.filter((s) => s.isOvernight);
+          const list = (preferred.length > 0 ? preferred : area.stays).slice(0, 4);
+          const rows = list
+            .map(
+              (s) =>
+                `<div class="ml-popup-date">${escapeHtml(formatStayWindowJP(s.startMs, s.endMs))}（${escapeHtml(formatDurationMin(s.durationMin))}）</div>`
+            )
+            .join('');
+          const more =
+            area.stays.length > list.length
+              ? `<div class="ml-popup-date" style="opacity:0.75;">ほか ${area.stays.length - list.length}件の滞在</div>`
+              : '';
+          return rows + more;
+        };
+
+        instance.on('click', 'muni-bubbles-core', (e) => {
+          const feat = e.features?.[0];
+          if (!feat || !feat.properties) return;
+          const p = feat.properties as Record<string, unknown>;
+          const geom = feat.geometry as GeoJSON.Point;
+          const coords = geom.coordinates as [number, number];
+          const code = String(p.code ?? '');
+
+          if (onSelectAreaCode && code) {
+            onSelectAreaCode(code);
+          }
+
+          const stayBadge = p.isOvernight
+            ? `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:rgba(249,115,22,0.16);color:#ea580c;font-size:0.7rem;font-weight:700;vertical-align:middle;">宿泊</span>`
+            : `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:rgba(15,118,110,0.14);color:#0f766e;font-size:0.7rem;font-weight:700;vertical-align:middle;">滞在</span>`;
+
+          popupRef.current?.remove();
+          popupRef.current = new maplibregl.Popup({ offset: 14, closeButton: true })
+            .setLngLat(coords)
+            .setHTML(
+              `<div class="ml-popup">
+                <div class="ml-popup-title">${escapeHtml(String(p.fullLabel ?? ''))}${stayBadge}</div>
+                <div class="ml-popup-metrics">
+                  滞在合計 <strong>${escapeHtml(formatDurationMin(Number(p.durationMin ?? 0)))}</strong>
+                  · おでかけ ${Number(p.outingCount ?? 1)}回
+                </div>
+                ${buildStaysPopupHtml(code, String(p.dateRange ?? ''))}
+              </div>`
+            )
+            .addTo(instance);
+        });
+
+        instance.on('click', 'visited-munis-fill', (e) => {
+          if (
+            instance.getLayer('muni-bubbles-core') &&
+            instance.queryRenderedFeatures(e.point, { layers: ['muni-bubbles-core'] }).length > 0
+          ) {
+            return;
+          }
+          const feat = e.features?.[0];
+          if (!feat || !feat.properties) return;
+          const p = feat.properties as Record<string, unknown>;
+          const code = String(p.code ?? '');
+          popupRef.current?.remove();
+          popupRef.current = new maplibregl.Popup({ offset: 12, closeButton: true })
+            .setLngLat(e.lngLat)
+            .setHTML(
+              `<div class="ml-popup">
+                <div class="ml-popup-title">${escapeHtml(String(p.fullLabel ?? ''))}</div>
+                <div class="ml-popup-metrics">
+                  滞在 <strong>${escapeHtml(formatDurationMin(Number(p.durationMin ?? 0)))}</strong>
+                  · ${Number(p.visitCount ?? 0)}回訪問
+                </div>
+                ${buildStaysPopupHtml(code, '')}
+              </div>`
+            )
+            .addTo(instance);
+        });
+
+        const setPointer = () => {
+          instance.getCanvas().style.cursor = 'pointer';
+        };
+        const clearPointer = () => {
+          instance.getCanvas().style.cursor = '';
+        };
+        instance.on('mouseenter', 'visited-munis-fill', setPointer);
+        instance.on('mouseleave', 'visited-munis-fill', clearPointer);
+        instance.on('mouseenter', 'muni-bubbles-core', setPointer);
+        instance.on('mouseleave', 'muni-bubbles-core', clearPointer);
+
+        instance.on('error', (e) => {
+          const msg = e.error ? String(e.error.message ?? e.error) : '';
+          if (/webgl/i.test(msg)) {
+            setMapError('WebGL地図の初期化に失敗しました。ブラウザ設定をご確認ください。');
+            return;
+          }
+          const sourceId = (e as { sourceId?: string }).sourceId;
+          if (!fallbackAppliedRef.current && sourceId === 'openmaptiles') {
+            fallbackAppliedRef.current = true;
+            styleReadyRef.current = false;
+            instance.setStyle(buildMapBaseStyle(themeRef.current, 'overview'));
+          }
+        });
+
+        mapRef.current = instance;
+      } catch {
+        if (!disposed) {
+          setMapError('お使いのブラウザ環境ではWebGLマップを表示できませんでした。');
+        }
+      }
+    };
+
+    void initMap();
+
+    return () => {
+      disposed = true;
+      abortController.abort();
+      styleReadyRef.current = false;
+      popupRef.current?.remove();
+      map?.remove();
+      mapRef.current = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -356,8 +392,20 @@ export function OutingMapView({
     const map = mapRef.current;
     if (!map || prevThemeRef.current === theme) return;
     prevThemeRef.current = theme;
-    styleReadyRef.current = false;
-    map.setStyle(buildMapBaseStyle(theme, 'overview'));
+    const abortController = new AbortController();
+    let cancelled = false;
+
+    void loadMapStyle(theme, 'overview', abortController.signal).then((styleSpec) => {
+      if (cancelled || mapRef.current !== map) return;
+      styleReadyRef.current = false;
+      fallbackAppliedRef.current = false;
+      map.setStyle(styleSpec);
+    });
+
+    return () => {
+      cancelled = true;
+      abortController.abort();
+    };
   }, [theme]);
 
   useEffect(() => {
@@ -365,31 +413,38 @@ export function OutingMapView({
     if (!map || !styleReadyRef.current) return;
 
     const isDark = theme === 'dark';
+    const firstSymbolId = findFirstSymbolLayerId(map);
 
     const choroSrc = map.getSource('visited-munis') as maplibregl.GeoJSONSource | undefined;
     if (choroSrc) {
       choroSrc.setData(overviewGeo.choropleth);
     } else {
       map.addSource('visited-munis', { type: 'geojson', data: overviewGeo.choropleth });
-      map.addLayer({
-        id: 'visited-munis-fill',
-        type: 'fill',
-        source: 'visited-munis',
-        paint: {
-          'fill-color': isDark ? '#14b8a6' : '#0d9488',
-          'fill-opacity': isDark ? 0.4 : 0.3,
+      map.addLayer(
+        {
+          id: 'visited-munis-fill',
+          type: 'fill',
+          source: 'visited-munis',
+          paint: {
+            'fill-color': isDark ? '#14b8a6' : '#0d9488',
+            'fill-opacity': isDark ? 0.4 : 0.3,
+          },
         },
-      });
-      map.addLayer({
-        id: 'visited-munis-outline',
-        type: 'line',
-        source: 'visited-munis',
-        paint: {
-          'line-color': isDark ? '#2dd4bf' : '#0f766e',
-          'line-width': isDark ? 1.4 : 1.2,
-          'line-opacity': isDark ? 0.85 : 0.68,
+        firstSymbolId
+      );
+      map.addLayer(
+        {
+          id: 'visited-munis-outline',
+          type: 'line',
+          source: 'visited-munis',
+          paint: {
+            'line-color': isDark ? '#2dd4bf' : '#0f766e',
+            'line-width': isDark ? 1.4 : 1.2,
+            'line-opacity': isDark ? 0.85 : 0.68,
+          },
         },
-      });
+        firstSymbolId
+      );
     }
 
     const ringSrc = map.getSource('home-ring') as maplibregl.GeoJSONSource | undefined;
@@ -819,7 +874,7 @@ export function OutingMapView({
             滞在した市区町村
           </span>
         </span>
-        <span>地図: OpenStreetMap / 行政区域: 国土数値情報</span>
+        <span>地図: OpenFreeMap (OSM) / 行政区域: 国土数値情報</span>
       </div>
     </section>
   );
