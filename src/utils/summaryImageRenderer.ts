@@ -230,11 +230,8 @@ export function computeSummaryCardMetrics(input: SummaryPosterInput): ComputedSu
   const headline = overnightOnly ? `${baseHeadline}（宿泊）` : baseHeadline;
 
   const outingMoveKm = trips.reduce((s, t) => s + t.totalMoveDistanceKm, 0);
-  const totalDistanceKm = overnightOnly
-    ? outingMoveKm
-    : totalPeriodDistanceKm > 0
-      ? totalPeriodDistanceKm
-      : outingMoveKm;
+  const totalDistanceKm =
+    outingMoveKm > 0 || trips.length === 0 ? outingMoveKm : totalPeriodDistanceKm;
 
   const outingDays = trips.reduce((s, t) => s + t.days, 0);
   const overnightTrips = trips.filter(

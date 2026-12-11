@@ -3103,9 +3103,16 @@ a:focus-visible {
   filter: invert(1) opacity(0.8);
 }
 
+@media (max-width: 860px) {
+  .cinema-tab-shell .cinema-telemetry-hud {
+    top: 56px;
+    left: 10px;
+  }
+}
+
 @media (max-width: 640px) {
   .cinema-tab-shell .cinema-telemetry-hud {
-    top: 10px;
+    top: 54px;
     left: 10px;
     max-width: calc(100vw - 20px);
   }
@@ -3121,6 +3128,113 @@ a:focus-visible {
   .cinema-tab-shell .cinema-playback-dock {
     bottom: 10px;
   }
+}
+
+/* Floating Mode Switch inside Map Tab (ピン留め ⇔ 軌跡アニメ) */
+.map-mode-toggle-floating {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(10, 17, 30, 0.8);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+}
+
+.map-mode-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.map-mode-toggle-btn:hover:not(.active) {
+  color: #f8fafc;
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.map-mode-toggle-btn.active {
+  background: linear-gradient(135deg, #0f766e, #0284c7);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(14, 165, 233, 0.35);
+}
+
+@media (max-width: 640px) {
+  .map-mode-toggle-floating {
+    top: 10px;
+    padding: 3px;
+  }
+
+  .map-mode-toggle-btn {
+    padding: 5px 11px;
+    font-size: 0.74rem;
+  }
+}
+
+.pinned-map-hud {
+  min-width: 0;
+  padding: 10px 14px;
+  gap: 5px;
+}
+
+/* Centered Semi-Transparent Play Button Overlay on Trajectory Animation Map */
+.cinema-center-play-btn {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 12;
+  width: 78px;
+  height: 78px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.38);
+  background: rgba(10, 17, 30, 0.56);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: rgba(248, 250, 252, 0.94);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow:
+    0 12px 36px rgba(0, 0, 0, 0.48),
+    0 0 0 1px rgba(45, 212, 191, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  transition: transform 160ms ease, background 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.cinema-center-play-btn svg {
+  transform: translateX(3px);
+}
+
+.cinema-center-play-btn:hover {
+  transform: translate(-50%, -50%) scale(1.07);
+  background: rgba(15, 118, 110, 0.72);
+  border-color: rgba(94, 234, 212, 0.78);
+  box-shadow:
+    0 14px 40px rgba(0, 0, 0, 0.52),
+    0 0 28px rgba(45, 212, 191, 0.42);
+}
+
+.cinema-center-play-btn:active {
+  transform: translate(-50%, -50%) scale(0.97);
 }
 
 .cinema-period-return-btn {

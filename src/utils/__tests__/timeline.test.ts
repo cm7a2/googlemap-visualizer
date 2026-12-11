@@ -5,6 +5,7 @@ import {
   aggregateMunicipalities,
   aggregateOutingAreas,
   aggregateOutingPlaces,
+  buildOutingTimeSeries,
   computeFirstTimeVisits,
   computePeriodMonthCount,
   computeSummaryInsights,
@@ -41,15 +42,18 @@ import {
   type AppNavState,
 } from '../appHistory';
 import {
+  MAX_PERSISTENT_CINEMA_STOPS,
   MIN_PERSISTENT_STOP_STAY_MIN,
   buildDistanceCircleGeoJson,
   buildOutingRouteTrack,
   buildPeriodOutingTrack,
+  buildPinnedSpotsFromTrips,
   clipPolylineOutsideRadius,
   isPersistentCinemaStop,
   sampleCinemaFrame,
   sampleTrackAtProgress,
   sanitizeLegWaypoints,
+  selectPersistentCinemaStopCodes,
   smoothPolylineCatmullRom,
 } from '../routeAnimation';
 import { buildSampleTimelineJson } from '../sampleData';
@@ -2082,6 +2086,105 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
         }
       }
     }
+  });
+
+  it('caps persistent trajectory callouts to top 7 ranked by distance and stay duration', () => {
+    const home = { lat: 35.6612, lng: 139.6982 }; // Shibuya
+    const candidates = [
+      { code: 's1', center: { lat: 35.45, lng: 139.63 }, isOvernight: false, durationMin: 140 }, // ~25km, 2.3h
+      { code: 's2', center: { lat: 35.32, lng: 139.55 }, isOvernight: false, durationMin: 150 }, // ~40km, 2.5h
+      { code: 's3', center: { lat: 35.23, lng: 139.1 }, isOvernight: false, durationMin: 180 }, // ~73km, 3h
+      { code: 's4', center: { lat: 36.75, lng: 139.6 }, isOvernight: true, durationMin: 720 }, // ~121km, 12h
+      { code: 's5', center: { lat: 35.01, lng: 135.76 }, isOvernight: true, durationMin: 960 }, // ~365km, 16h
+      { code: 's6', center: { lat: 43.06, lng: 141.35 }, isOvernight: true, durationMin: 1200 }, // ~830km, 20h
+      { code: 's7', center: { lat: 26.21, lng: 127.68 }, isOvernight: true, durationMin: 1440 }, // ~1550km, 24h
+      { code: 's8', center: { lat: 33.59, lng: 130.4 }, isOvernight: true, durationMin: 840 }, // ~880km, 14h
+      { code: 's9', center: { lat: 38.26, lng: 140.87 }, isOvernight: true, durationMin: 660 }, // ~305km, 11h
+      { code: 's10', center: { lat: 36.56, lng: 136.65 }, isOvernight: true, durationMin: 780 }, // ~290km, 13h
+      { code: 's11', center: { lat: 35.69, lng: 139.77 }, isOvernight: false, durationMin: 130 }, // ~7km, 2.2h
+      { code: 's12', center: { lat: 35.8, lng: 139.5 }, isOvernight: false, durationMin: 125 }, // ~23km, 2.1h
+    ];
+
+    const selected = selectPersistentCinemaStopCodes(candidates, home, MAX_PERSISTENT_CINEMA_STOPS);
+    expect(selected.size).toBe(MAX_PERSISTENT_CINEMA_STOPS);
+    expect(MAX_PERSISTENT_CINEMA_STOPS).toBe(7);
+    // Far & long-stay destinations must be in top 7
+    expect(selected.has('s7')).toBe(true); // Okinawa
+    expect(selected.has('s6')).toBe(true); // Sapporo
+    expect(selected.has('s8')).toBe(true); // Fukuoka
+    expect(selected.has('s5')).toBe(true); // Kyoto
+    expect(selected.has('s10')).toBe(true); // Kanazawa
+    expect(selected.has('s9')).toBe(true); // Sendai
+    expect(selected.has('s4')).toBe(true); // Nikko
+    // Close short-stay stops must be excluded from top 7
+    expect(selected.has('s11')).toBe(false);
+    expect(selected.has('s12')).toBe(false);
+    expect(selected.has('s1')).toBe(false);
+  });
+
+  it('aligns Summary total distance, Outing TimeSeries, and Trajectory Animation distance 100% and honors cinema hidden locations', () => {
+    const sample = buildSampleTimelineJson();
+    const parsed = parseTimelineFiles([{ name: 'Timeline.json', data: sample }]);
+    const home = detectHomeBase(parsed);
+    const all10 = detectAllTrips(parsed, home, 10, {});
+    const trips2025 = all10.filter((t) => t.startDate.startsWith('2025'));
+    expect(trips2025.length).toBeGreaterThan(0);
+
+    // 1. Single outing distance matches trip.totalMoveDistanceKm even with 5km home privacy mask
+    const single = trips2025[0];
+    const singleTrack = buildOutingRouteTrack(single, home, 5);
+    expect(singleTrack.totalLengthKm).toBeCloseTo(single.totalMoveDistanceKm, 4);
+    expect(sampleCinemaFrame(singleTrack, 1).traveledKm).toBeCloseTo(single.totalMoveDistanceKm, 4);
+
+    // 2. Period track distance matches sum(trips.totalMoveDistanceKm) & buildOutingTimeSeries total
+    const expectedSumKm = trips2025.reduce((s, t) => s + t.totalMoveDistanceKm, 0);
+    const periodTrack = buildPeriodOutingTrack(trips2025, home, '2025年のおでかけ軌跡', 5)!;
+    expect(periodTrack.totalLengthKm).toBeCloseTo(expectedSumKm, 4);
+    expect(sampleCinemaFrame(periodTrack, 1).traveledKm).toBeCloseTo(expectedSumKm, 4);
+
+    // Persistent stop cap <= 7 on full-year period track
+    const persistentStops = periodTrack.stops.filter((s) => s.isPersistent);
+    expect(persistentStops.length).toBeLessThanOrEqual(MAX_PERSISTENT_CINEMA_STOPS);
+    const endFrame = sampleCinemaFrame(periodTrack, 1);
+    const visibleAtEnd = endFrame.stopStates.filter((s) => s.visibilityAlpha > 0.01);
+    expect(visibleAtEnd.length).toBe(persistentStops.length);
+
+    const outingTs = buildOutingTimeSeries(
+      trips2025,
+      { mode: 'year', year: 2025, month: 1 },
+      parsed.availableYears
+    );
+    const tsSumKm = outingTs.reduce((s, b) => s + b.totalDistanceKm, 0);
+    expect(tsSumKm).toBeCloseTo(expectedSumKm, 4);
+
+    // 3. Cinema hidden locations filter out both municipality targets and spot targets without breaking distance alignment
+    const targetStop = periodTrack.stops[0];
+    expect(targetStop).toBeDefined();
+    const targetMuniCode = targetStop.municipalityCode ?? targetStop.code;
+    const hiddenByMuni = buildPeriodOutingTrack(trips2025, home, '2025年のおでかけ軌跡', 5, [
+      { id: `muni:${targetMuniCode}`, kind: 'municipality', code: targetMuniCode, label: targetStop.fullLabel },
+    ])!;
+    expect(
+      hiddenByMuni.stops.some((s) => s.code === targetStop.code || s.municipalityCode === targetMuniCode)
+    ).toBe(false);
+    expect(hiddenByMuni.totalLengthKm).toBeCloseTo(expectedSumKm, 4);
+
+    const hiddenBySpot = buildPeriodOutingTrack(trips2025, home, '2025年のおでかけ軌跡', 5, [
+      {
+        id: `spot:${targetStop.center.lat.toFixed(4)},${targetStop.center.lng.toFixed(4)}`,
+        kind: 'spot',
+        label: targetStop.fullLabel,
+        lat: targetStop.center.lat,
+        lng: targetStop.center.lng,
+        radiusKm: 0.5,
+      },
+    ])!;
+    expect(hiddenBySpot.stops.some((s) => s.code === targetStop.code)).toBe(false);
+
+    // 4. Label-free Pinned Spots builder preserves all stayed spots outside home mask
+    const pinned = buildPinnedSpotsFromTrips(trips2025, home, 5);
+    expect(pinned.length).toBeGreaterThan(0);
+    expect(pinned.every((p) => p.stays.length > 0)).toBe(true);
   });
 });
 

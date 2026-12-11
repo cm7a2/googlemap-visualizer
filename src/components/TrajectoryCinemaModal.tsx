@@ -114,12 +114,8 @@ export function TrajectoryCinemaModal({
   const [styleLoadedTick, setStyleLoadedTick] = useState(0);
   const [mapError, setMapError] = useState<string | null>(null);
 
-  // Playback state
-  const prefersReducedMotion =
-    typeof window !== 'undefined' &&
-    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-
-  const [isPlaying, setIsPlaying] = useState(!prefersReducedMotion);
+  // Playback state — starts paused at overview until the user presses the center play button
+  const [isPlaying, setIsPlaying] = useState(false);
   const [autoCamera, setAutoCamera] = useState(true);
   const [rotationMode, setRotationModeState] = useState<CinemaRotationMode>(initialRotationMode);
   const setRotationMode = useCallback(
@@ -143,11 +139,9 @@ export function TrajectoryCinemaModal({
     },
     [onSpeedChange]
   );
-  const [hudProgress, setHudProgress] = useState(prefersReducedMotion ? 1 : 0);
-  const [hudTimeMs, setHudTimeMs] = useState(prefersReducedMotion ? track.endMs : track.startMs);
-  const [hudDistanceKm, setHudDistanceKm] = useState(
-    prefersReducedMotion ? track.totalLengthKm : 0
-  );
+  const [hudProgress, setHudProgress] = useState(0);
+  const [hudTimeMs, setHudTimeMs] = useState(track.startMs);
+  const [hudDistanceKm, setHudDistanceKm] = useState(0);
   const [hudAreaLabel, setHudAreaLabel] = useState(
     track.stops[0]?.fullLabel ?? homeBase?.areaLabel ?? ''
   );
@@ -182,9 +176,9 @@ export function TrajectoryCinemaModal({
   const exportedVideoUrlRef = useRef<string | null>(null);
 
   // progressRef tracks normalized cinema timelineT (0..1): opening overview -> zoomed follow -> closing overview
-  const progressRef = useRef(prefersReducedMotion ? 1 : 0);
-  const cameraTimelineTRef = useRef(prefersReducedMotion ? 1 : 0);
-  const isPlayingRef = useRef(!prefersReducedMotion);
+  const progressRef = useRef(0);
+  const cameraTimelineTRef = useRef(0);
+  const isPlayingRef = useRef(false);
   const autoCameraRef = useRef(true);
   const rotationModeRef = useRef<CinemaRotationMode>(initialRotationMode);
   const overviewPoseRef = useRef<CameraPose | null>(null);
@@ -1234,6 +1228,20 @@ export function TrajectoryCinemaModal({
             </button>
           )}
         </div>
+
+        {/* Centered Semi-Transparent Play Button (manual start / resume / replay) */}
+        {!isPlaying && !isExporting && !exportedVideo && !selectedPin && (
+          <button
+            id="cinema-center-play-btn"
+            type="button"
+            className="cinema-center-play-btn"
+            aria-label={hudProgress >= 0.995 ? '軌跡アニメーションをもう一度再生' : '軌跡アニメーションを再生'}
+            title={hudProgress >= 0.995 ? 'もう一度再生' : '再生'}
+            onClick={handleTogglePlay}
+          >
+            <Play size={34} fill="currentColor" strokeWidth={1.6} aria-hidden="true" />
+          </button>
+        )}
 
         {/* Video Ready Sheet — fresh-gesture Save/Share for iPhone & Android + inline preview! */}
         {exportedVideo && (

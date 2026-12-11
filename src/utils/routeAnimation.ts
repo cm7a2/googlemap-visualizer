@@ -28,8 +28,19 @@ export interface TrackLeg {
   outingTitle: string;
 }
 
+export interface HiddenCinemaTarget {
+  id: string;
+  kind: 'spot' | 'municipality';
+  label: string;
+  code?: string;
+  lat?: number;
+  lng?: number;
+  radiusKm?: number;
+}
+
 export interface TrackStop {
   code: string;
+  municipalityCode?: string;
   fullLabel: string;
   shortLabel: string;
   primaryPlaceName?: string;
@@ -41,6 +52,8 @@ export interface TrackStop {
   isOvernight: boolean;
   stays: MunicipalityStayWindow[];
   reachProgress: number; // 0..1 along the track
+  distanceFromHomeKm: number;
+  isPersistent: boolean;
 }
 
 export interface AnimatedOutingTrack {
@@ -58,14 +71,88 @@ export interface AnimatedOutingTrack {
   endMs: number;
 }
 
-/** Stops stayed at least 2 hours (120 min) keep their callout bubble permanently visible just like overnight stays. */
+/** Stops stayed at least 2 hours (120 min) qualify for persistent display (capped to top 7 by distance & stay duration). */
 export const MIN_PERSISTENT_STOP_STAY_MIN = 120;
+
+/** Maximum number of permanently displayed callout labels in trajectory animation. */
+export const MAX_PERSISTENT_CINEMA_STOPS = 7;
 
 export function isPersistentCinemaStop(stop: {
   isOvernight: boolean;
   durationMin: number;
+  isPersistent?: boolean;
 }): boolean {
+  if (typeof stop.isPersistent === 'boolean') return stop.isPersistent;
   return stop.isOvernight || stop.durationMin >= MIN_PERSISTENT_STOP_STAY_MIN;
+}
+
+/**
+ * Selects up to `maxCount` (default 7) stops to remain persistently displayed in trajectory animation,
+ * ranked by farther distance from home (or track centroid) and longer stay duration.
+ */
+export function selectPersistentCinemaStopCodes(
+  stops: ReadonlyArray<{
+    code: string;
+    center: LatLng;
+    isOvernight: boolean;
+    durationMin: number;
+  }>,
+  homeBase: LatLng | null,
+  maxCount = MAX_PERSISTENT_CINEMA_STOPS
+): Set<string> {
+  if (stops.length === 0 || maxCount <= 0) return new Set();
+
+  let refCenter: LatLng;
+  if (homeBase) {
+    refCenter = homeBase;
+  } else {
+    let latSum = 0;
+    let lngSum = 0;
+    for (const s of stops) {
+      latSum += s.center.lat;
+      lngSum += s.center.lng;
+    }
+    refCenter = { lat: latSum / stops.length, lng: lngSum / stops.length };
+  }
+
+  const eligible = stops
+    .filter((s) => s.isOvernight || s.durationMin >= MIN_PERSISTENT_STOP_STAY_MIN)
+    .map((s) => ({
+      stop: s,
+      distKm: haversineKm(refCenter, s.center),
+    }));
+
+  if (eligible.length === 0) return new Set();
+  if (eligible.length <= maxCount) {
+    return new Set(eligible.map((e) => e.stop.code));
+  }
+
+  const maxDist = Math.max(...eligible.map((e) => e.distKm), 1);
+  const maxDur = Math.max(...eligible.map((e) => e.stop.durationMin), 1);
+  const logMaxDist = Math.log1p(maxDist);
+  const logMaxDur = Math.log1p(maxDur);
+
+  const scored = eligible.map((e) => {
+    const distScore = logMaxDist > 0 ? Math.log1p(Math.max(0, e.distKm)) / logMaxDist : 0;
+    const durScore = logMaxDur > 0 ? Math.log1p(Math.max(0, e.stop.durationMin)) / logMaxDur : 0;
+    const overnightBonus = e.stop.isOvernight ? 0.1 : 0;
+    return {
+      code: e.stop.code,
+      distKm: e.distKm,
+      durationMin: e.stop.durationMin,
+      score: distScore * 0.55 + durScore * 0.45 + overnightBonus,
+    };
+  });
+
+  scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.distKm - a.distKm ||
+      b.durationMin - a.durationMin ||
+      a.code.localeCompare(b.code)
+  );
+
+  return new Set(scored.slice(0, maxCount).map((s) => s.code));
 }
 
 export interface CinemaStopState {
@@ -77,9 +164,10 @@ export interface CinemaStopState {
   isDomestic: boolean;
   isOvernight: boolean;
   durationMin: number;
+  isPersistent: boolean;
   reached: boolean;
   rippleProgress: number; // 0..1 right after arrival, >1 once settled
-  visibilityAlpha: number; // 1 permanently for overnight or >= 2h stays; fades in -> holds -> fades out to 0 for < 2h stays
+  visibilityAlpha: number; // 1 permanently for top-7 persistent stops; fades in -> holds -> fades out to 0 for others
 }
 
 export interface CinemaFrameSample {
@@ -317,6 +405,7 @@ interface RawLeg {
   endMs: number;
   mode: TransportMode;
   outingTitle: string;
+  tripIndex?: number;
 }
 
 interface TimedWaypoint {
@@ -937,6 +1026,46 @@ function clipRawLegsOutsideRadius(
   return clipped;
 }
 
+function matchesHiddenCinemaTarget(
+  m: Pick<TripMunicipalitySummary, 'code' | 'municipalityCode' | 'center'>,
+  hiddenLocations: ReadonlyArray<HiddenCinemaTarget>
+): boolean {
+  if (hiddenLocations.length === 0) return false;
+  const muniCode = m.municipalityCode ?? m.code;
+  for (const h of hiddenLocations) {
+    if (h.kind === 'municipality' && h.code) {
+      if (m.code === h.code || muniCode === h.code) return true;
+    } else if (
+      h.kind === 'spot' &&
+      typeof h.lat === 'number' &&
+      typeof h.lng === 'number' &&
+      Number.isFinite(h.lat) &&
+      Number.isFinite(h.lng)
+    ) {
+      const radiusKm =
+        typeof h.radiusKm === 'number' && Number.isFinite(h.radiusKm) && h.radiusKm > 0
+          ? h.radiusKm
+          : 0.5;
+      if (haversineKm({ lat: h.lat, lng: h.lng }, m.center) <= radiusKm + 0.05) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function computeHiddenLocationsSignature(hiddenLocations: ReadonlyArray<HiddenCinemaTarget>): string {
+  if (hiddenLocations.length === 0) return '';
+  let hash = 0;
+  for (const h of hiddenLocations) {
+    const str = `${h.id}:${h.kind}:${h.code ?? ''}:${h.lat?.toFixed(4) ?? ''}:${h.lng?.toFixed(4) ?? ''}:${h.radiusKm ?? ''}`;
+    for (let i = 0; i < str.length; i++) {
+      hash = (hash * 31 + str.charCodeAt(i)) | 0;
+    }
+  }
+  return `-hid${hiddenLocations.length}x${(hash >>> 0).toString(36)}`;
+}
+
 function finalizeTrack(
   trackId: string,
   title: string,
@@ -947,30 +1076,62 @@ function finalizeTrack(
   municipalities: TripMunicipalitySummary[],
   homeBase: HomeBaseInfo | null,
   maskHomeRadiusKm = 0,
-  stopMunicipalities?: TripMunicipalitySummary[]
+  stopMunicipalities?: TripMunicipalitySummary[],
+  hiddenLocations: ReadonlyArray<HiddenCinemaTarget> = [],
+  tripTargetDistancesKm?: ReadonlyArray<number>
 ): AnimatedOutingTrack {
   const maskActive = Boolean(homeBase && maskHomeRadiusKm > 0);
-  const maskedLegs =
+  let workingLegs =
     maskActive && homeBase
       ? clipRawLegsOutsideRadius(rawLegs, homeBase, maskHomeRadiusKm)
       : rawLegs;
-  const effectiveLegs = maskedLegs.length > 0 ? maskedLegs : rawLegs;
+  if (workingLegs.length === 0) {
+    workingLegs = rawLegs;
+  }
 
-  const effectiveMunis =
+  // Clip legs around any user-hidden spot locations so private spots aren't pointed to by the beam
+  for (const h of hiddenLocations) {
+    if (
+      h.kind === 'spot' &&
+      typeof h.lat === 'number' &&
+      typeof h.lng === 'number' &&
+      Number.isFinite(h.lat) &&
+      Number.isFinite(h.lng)
+    ) {
+      const radiusKm =
+        typeof h.radiusKm === 'number' && Number.isFinite(h.radiusKm) && h.radiusKm > 0
+          ? h.radiusKm
+          : 0.5;
+      const clipped = clipRawLegsOutsideRadius(workingLegs, { lat: h.lat, lng: h.lng }, radiusKm);
+      if (clipped.length > 0) {
+        workingLegs = clipped;
+      }
+    }
+  }
+  const effectiveLegs = workingLegs.length > 0 ? workingLegs : rawLegs;
+
+  const homeMaskedMunis =
     maskActive && homeBase
       ? municipalities.filter((m) => haversineKm(homeBase, m.center) >= maskHomeRadiusKm - 0.05)
       : municipalities;
-  const finalMunis = effectiveMunis.length > 0 ? effectiveMunis : municipalities;
+  const baseMunis = homeMaskedMunis.length > 0 ? homeMaskedMunis : municipalities;
+  const finalMunis =
+    hiddenLocations.length > 0
+      ? baseMunis.filter((m) => !matchesHiddenCinemaTarget(m, hiddenLocations))
+      : baseMunis;
 
   const rawStopMunis =
     stopMunicipalities && stopMunicipalities.length > 0 ? stopMunicipalities : municipalities;
-  const effectiveStopMunis =
+  const homeMaskedStops =
     maskActive && homeBase
       ? rawStopMunis.filter((m) => haversineKm(homeBase, m.center) >= maskHomeRadiusKm - 0.05)
       : rawStopMunis;
-  const finalStopMunis = effectiveStopMunis.length > 0 ? effectiveStopMunis : rawStopMunis;
+  const baseStopMunis = homeMaskedStops.length > 0 ? homeMaskedStops : rawStopMunis;
+  const finalStopMunis =
+    hiddenLocations.length > 0
+      ? baseStopMunis.filter((m) => !matchesHiddenCinemaTarget(m, hiddenLocations))
+      : baseStopMunis;
 
-  let totalLengthKm = 0;
   let minLng = Infinity;
   let maxLng = -Infinity;
   let minLat = Infinity;
@@ -987,7 +1148,12 @@ function finalizeTrack(
     extendBounds(homeBase.lng, homeBase.lat);
   }
 
-  const legs: TrackLeg[] = [];
+  // First pass: measure geometric length of every leg and group by tripIndex
+  const rawGeoLengths: number[] = [];
+  const rawCumLengthsList: number[][] = [];
+  const geoSumByTrip = new Map<number, number>();
+  let totalRawGeoKm = 0;
+
   for (const raw of effectiveLegs) {
     const cumLengths: number[] = [0];
     let legLen = 0;
@@ -1000,6 +1166,52 @@ function finalizeTrack(
         cumLengths.push(legLen);
       }
     }
+    rawGeoLengths.push(legLen);
+    rawCumLengthsList.push(cumLengths);
+    totalRawGeoKm += legLen;
+    const tIdx = raw.tripIndex ?? 0;
+    geoSumByTrip.set(tIdx, (geoSumByTrip.get(tIdx) ?? 0) + legLen);
+  }
+
+  // Compute exact distance scale per trip so animated traveledKm matches Summary & Outing Card totalMoveDistanceKm!
+  const targetTotalKm =
+    tripTargetDistancesKm && tripTargetDistancesKm.length > 0
+      ? tripTargetDistancesKm.reduce((sum, d) => sum + (d > 0 ? d : 0), 0)
+      : 0;
+
+  const legScales: number[] = effectiveLegs.map((raw, idx) => {
+    if (!tripTargetDistancesKm || targetTotalKm <= 0) return 1;
+    const tIdx = raw.tripIndex ?? 0;
+    const tripTarget = tripTargetDistancesKm[tIdx] ?? 0;
+    const tripGeo = geoSumByTrip.get(tIdx) ?? 0;
+    if (tripTarget > 0 && tripGeo > 0) {
+      return tripTarget / tripGeo;
+    }
+    return rawGeoLengths[idx] > 0 && totalRawGeoKm > 0 ? targetTotalKm / totalRawGeoKm : 1;
+  });
+
+  // Normalize global scale slightly if any trip had all legs clipped out by privacy masks
+  if (targetTotalKm > 0) {
+    let scaledSum = 0;
+    for (let i = 0; i < rawGeoLengths.length; i++) {
+      scaledSum += rawGeoLengths[i] * legScales[i];
+    }
+    if (scaledSum > 0 && Math.abs(scaledSum - targetTotalKm) > 1e-6) {
+      const globalAdj = targetTotalKm / scaledSum;
+      for (let i = 0; i < legScales.length; i++) {
+        legScales[i] *= globalAdj;
+      }
+    }
+  }
+
+  let totalLengthKm = 0;
+  const legs: TrackLeg[] = [];
+  for (let idx = 0; idx < effectiveLegs.length; idx++) {
+    const raw = effectiveLegs[idx];
+    const scale = legScales[idx];
+    const cumLengths =
+      scale === 1 ? rawCumLengthsList[idx] : rawCumLengthsList[idx].map((d) => d * scale);
+    const legLen = rawGeoLengths[idx] * scale;
 
     const startCumKm = totalLengthKm;
     totalLengthKm += legLen;
@@ -1021,15 +1233,40 @@ function finalizeTrack(
     });
   }
 
+  // Determine top-7 persistent stops ranked by distance from home and stay duration
+  const persistentCodes = selectPersistentCinemaStopCodes(
+    finalStopMunis,
+    homeBase,
+    MAX_PERSISTENT_CINEMA_STOPS
+  );
+  let refCenter: LatLng | null = homeBase;
+  if (!refCenter && finalStopMunis.length > 0) {
+    let latSum = 0;
+    let lngSum = 0;
+    for (const s of finalStopMunis) {
+      latSum += s.center.lat;
+      lngSum += s.center.lng;
+    }
+    refCenter = { lat: latSum / finalStopMunis.length, lng: lngSum / finalStopMunis.length };
+  }
+
   const stops: TrackStop[] = finalStopMunis.map((m) =>
-    buildStopFromMuni(m, legs, totalLengthKm, extendBounds)
+    buildStopFromMuni(
+      m,
+      legs,
+      totalLengthKm,
+      extendBounds,
+      refCenter ? haversineKm(refCenter, m.center) : 0,
+      persistentCodes.has(m.code)
+    )
   );
 
   const privacySuffix = maskActive ? `-priv${Math.round(maskHomeRadiusKm)}` : '';
+  const hiddenSig = computeHiddenLocationsSignature(hiddenLocations);
   const placeSig = computePlaceNamesSignature(stops);
 
   return {
-    trackId: `${trackId}${privacySuffix}${placeSig}`,
+    trackId: `${trackId}${privacySuffix}${hiddenSig}${placeSig}`,
     title,
     subtitle,
     isPeriodTrack,
@@ -1146,7 +1383,9 @@ function buildStopFromMuni(
   m: TripMunicipalitySummary,
   legs: TrackLeg[],
   totalLengthKm: number,
-  extendBounds: (lng: number, lat: number) => void
+  extendBounds: (lng: number, lat: number) => void,
+  distanceFromHomeKm: number,
+  isPersistent: boolean
 ): TrackStop {
   extendBounds(m.center.lng, m.center.lat);
   if (m.isDomestic) {
@@ -1165,6 +1404,7 @@ function buildStopFromMuni(
 
   return {
     code: m.code,
+    ...(m.municipalityCode ? { municipalityCode: m.municipalityCode } : {}),
     fullLabel: m.fullLabel,
     shortLabel: formatStopBubbleLabel(primaryPlaceName, m.municipality),
     ...(primaryPlaceName ? { primaryPlaceName } : {}),
@@ -1176,6 +1416,8 @@ function buildStopFromMuni(
     isOvernight: m.isOvernight,
     stays: sortedStays,
     reachProgress: totalLengthKm > 0 ? Math.min(1, Math.max(0, bestCumKm / totalLengthKm)) : 0.5,
+    distanceFromHomeKm,
+    isPersistent,
   };
 }
 
@@ -1185,9 +1427,10 @@ function buildStopFromMuni(
 export function buildOutingRouteTrack(
   trip: DetectedTrip,
   homeBase: HomeBaseInfo | null,
-  maskHomeRadiusKm = 0
+  maskHomeRadiusKm = 0,
+  hiddenLocations: ReadonlyArray<HiddenCinemaTarget> = []
 ): AnimatedOutingTrack {
-  const rawLegs = extractRawLegsForTrip(trip, homeBase);
+  const rawLegs = extractRawLegsForTrip(trip, homeBase).map((leg) => ({ ...leg, tripIndex: 0 }));
   const stopTargets =
     trip.stopSpots && trip.stopSpots.length > 0
       ? trip.stopSpots
@@ -1202,7 +1445,9 @@ export function buildOutingRouteTrack(
     trip.municipalities,
     homeBase,
     maskHomeRadiusKm,
-    stopTargets
+    stopTargets,
+    hiddenLocations,
+    [trip.totalMoveDistanceKm]
   );
 }
 
@@ -1213,7 +1458,8 @@ export function buildPeriodOutingTrack(
   trips: DetectedTrip[],
   homeBase: HomeBaseInfo | null,
   periodTitle: string,
-  maskHomeRadiusKm = 0
+  maskHomeRadiusKm = 0,
+  hiddenLocations: ReadonlyArray<HiddenCinemaTarget> = []
 ): AnimatedOutingTrack | null {
   if (trips.length === 0) return null;
 
@@ -1295,10 +1541,13 @@ export function buildPeriodOutingTrack(
     }
   };
 
-  for (const trip of chronological) {
+  const tripTargetDistancesKm: number[] = [];
+  for (let tIdx = 0; tIdx < chronological.length; tIdx++) {
+    const trip = chronological[tIdx];
+    tripTargetDistancesKm.push(trip.totalMoveDistanceKm);
     const tripLegs = extractRawLegsForTrip(trip, homeBase, chronological.length >= 3);
     for (const leg of tripLegs) {
-      allRawLegs.push(leg);
+      allRawLegs.push({ ...leg, tripIndex: tIdx });
     }
 
     for (const m of trip.municipalities) {
@@ -1362,8 +1611,125 @@ export function buildPeriodOutingTrack(
     municipalities,
     homeBase,
     maskHomeRadiusKm,
-    finalPeriodStops
+    finalPeriodStops,
+    hiddenLocations,
+    tripTargetDistancesKm
   );
+}
+
+export interface PinnedSpotItem {
+  id: string;
+  code: string;
+  municipalityCode: string;
+  fullLabel: string;
+  municipality: string;
+  primaryPlaceName?: string;
+  placeNames: string[];
+  center: LatLng;
+  isDomestic: boolean;
+  isOvernight: boolean;
+  durationMin: number;
+  visitCount: number;
+  stays: MunicipalityStayWindow[];
+}
+
+/**
+ * Extracts all unique stayed spots across trips for the label-free Pinned Spots map view
+ * (merging repeat visits within 300m / 500m same-name while preserving all stay windows).
+ */
+export function buildPinnedSpotsFromTrips(
+  trips: ReadonlyArray<DetectedTrip>,
+  homeBase: HomeBaseInfo | null,
+  maskHomeRadiusKm = 0
+): PinnedSpotItem[] {
+  if (trips.length === 0) return [];
+
+  const merged: Array<
+    TripMunicipalitySummary & { latSum: number; lngSum: number; wSum: number }
+  > = [];
+
+  for (const trip of trips) {
+    const spots =
+      trip.stopSpots && trip.stopSpots.length > 0
+        ? trip.stopSpots
+        : trip.stopMunicipalities ?? trip.municipalities;
+
+    for (const spot of spots) {
+      if (homeBase && maskHomeRadiusKm > 0 && haversineKm(homeBase, spot.center) < maskHomeRadiusKm - 0.05) {
+        continue;
+      }
+      const muniCode = spot.municipalityCode ?? spot.code;
+      const spotPrimaryName = spot.placeNames?.[0]?.trim() || undefined;
+      const weight = Math.max(15, spot.durationMin);
+
+      const existing = merged.find((b) => {
+        if ((b.municipalityCode ?? b.code) !== muniCode) return false;
+        const bCenter = { lat: b.latSum / Math.max(b.wSum, 1), lng: b.lngSum / Math.max(b.wSum, 1) };
+        const distKm = haversineKm(bCenter, spot.center);
+        const bName = b.placeNames?.[0]?.trim() || undefined;
+        if (spotPrimaryName && bName && spotPrimaryName === bName) {
+          return distKm <= 0.5;
+        }
+        const noNameConflict = !spotPrimaryName || !bName || spotPrimaryName === bName;
+        return noNameConflict && distKm <= 0.3;
+      });
+
+      if (existing) {
+        existing.durationMin += spot.durationMin;
+        existing.visitCount += spot.visitCount;
+        existing.isOvernight = existing.isOvernight || spot.isOvernight;
+        existing.stays = [...existing.stays, ...spot.stays];
+        existing.latSum += spot.center.lat * weight;
+        existing.lngSum += spot.center.lng * weight;
+        existing.wSum += weight;
+        existing.center = {
+          lat: existing.latSum / existing.wSum,
+          lng: existing.lngSum / existing.wSum,
+        };
+        if (spot.placeNames && spot.placeNames.length > 0) {
+          existing.placeNames = Array.from(
+            new Set([...(existing.placeNames ?? []), ...spot.placeNames])
+          );
+        }
+      } else {
+        merged.push({
+          ...spot,
+          municipalityCode: muniCode,
+          stays: [...spot.stays],
+          ...(spot.placeNames ? { placeNames: [...spot.placeNames] } : {}),
+          latSum: spot.center.lat * weight,
+          lngSum: spot.center.lng * weight,
+          wSum: weight,
+        });
+      }
+    }
+  }
+
+  const seqByMuni = new Map<string, number>();
+  return merged.map((s) => {
+    const muniCode = s.municipalityCode ?? s.code;
+    const seq = (seqByMuni.get(muniCode) ?? 0) + 1;
+    seqByMuni.set(muniCode, seq);
+    const id = seq === 1 ? muniCode : `${muniCode}#${seq}`;
+    const sortedStays = [...s.stays].sort((a, b) => b.startMs - a.startMs);
+    const placeNames = collectRankedPlaceNames(s);
+    const primaryPlaceName = placeNames[0];
+    return {
+      id,
+      code: id,
+      municipalityCode: muniCode,
+      fullLabel: s.fullLabel,
+      municipality: s.municipality,
+      ...(primaryPlaceName ? { primaryPlaceName } : {}),
+      placeNames,
+      center: s.center,
+      isDomestic: s.isDomestic,
+      isOvernight: s.isOvernight,
+      durationMin: s.durationMin,
+      visitCount: s.visitCount,
+      stays: sortedStays,
+    };
+  });
 }
 
 /**
@@ -1618,6 +1984,7 @@ export function sampleCinemaFrame(
       isDomestic: stop.isDomestic,
       isOvernight: stop.isOvernight,
       durationMin: stop.durationMin,
+      isPersistent: stop.isPersistent,
       reached,
       rippleProgress,
       visibilityAlpha,

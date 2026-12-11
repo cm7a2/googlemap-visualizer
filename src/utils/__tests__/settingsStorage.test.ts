@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  CINEMA_HIDDEN_LOCATIONS_KEY,
   DEFAULT_APP_SETTINGS,
   DEFAULT_OUTING_THRESHOLD_KM,
   SETTINGS_COOKIE_KEY,
@@ -9,12 +10,14 @@ import {
   clearHomeOverride,
   clearWorkOverride,
   loadAppSettings,
+  loadCinemaHiddenLocations,
   loadExcludedAreas,
   loadHomeOverride,
   loadWorkOverride,
   readCookie,
   sanitizeAppSettings,
   saveAppSettings,
+  saveCinemaHiddenLocations,
   saveExcludedAreas,
   saveHomeOverride,
   saveWorkOverride,
@@ -97,7 +100,7 @@ describe('settingsStorage (cookie persistence & 10km+ default)', () => {
     });
   });
 
-  it('persists home override, work overrides, and excluded areas in cookies', () => {
+  it('persists home override, work overrides, excluded areas, and cinema hidden locations in cookies', () => {
     const { mockDoc, store } = createMockDocumentCookie();
     // @ts-expect-error mock minimal document.cookie
     globalThis.document = mockDoc;
@@ -127,5 +130,20 @@ describe('settingsStorage (cookie persistence & 10km+ default)', () => {
     saveExcludedAreas(excluded);
     expect(store.has(EXCLUDED_AREAS_KEY)).toBe(true);
     expect(loadExcludedAreas()).toEqual(excluded);
+
+    const hidden = [
+      { id: 'muni:14204', kind: 'municipality' as const, code: '14204', label: '神奈川県 鎌倉市' },
+      {
+        id: 'spot:35.3193,139.5501',
+        kind: 'spot' as const,
+        label: '実家',
+        lat: 35.3193,
+        lng: 139.5501,
+        radiusKm: 2,
+      },
+    ];
+    saveCinemaHiddenLocations(hidden);
+    expect(store.has(CINEMA_HIDDEN_LOCATIONS_KEY)).toBe(true);
+    expect(loadCinemaHiddenLocations()).toEqual(hidden);
   });
 });

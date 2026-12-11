@@ -32,6 +32,8 @@ import {
   type MunicipalitySearchItem,
 } from '../utils/municipalityLookup';
 import type { ResolvedPlaceEntry } from '../utils/placeNameResolver';
+import { buildPinnedSpotsFromTrips } from '../utils/routeAnimation';
+import type { CinemaHiddenLocation } from '../utils/settingsStorage';
 import { PlaceNameSettingsCard } from './PlaceNameSettingsCard';
 import type {
   CinemaPlaybackSpeed,
@@ -90,11 +92,14 @@ interface SettingsViewProps {
   // Privacy
   hideHomeVicinity: boolean;
   onToggleHideHomeVicinity: () => void;
-  // Cinema animation defaults
+  // Cinema animation defaults & hidden locations
   cinemaSpeed: CinemaPlaybackSpeed;
   onChangeCinemaSpeed: (speed: CinemaPlaybackSpeed) => void;
   cinemaRotation: CinemaRotationMode;
   onChangeCinemaRotation: (mode: CinemaRotationMode) => void;
+  cinemaHiddenLocations: CinemaHiddenLocation[];
+  onAddCinemaHiddenLocation: (item: CinemaHiddenLocation) => void;
+  onRemoveCinemaHiddenLocation: (id: string) => void;
   // Data
   onResetData: () => void;
 }
@@ -376,16 +381,47 @@ export function SettingsView({
   onChangeCinemaSpeed,
   cinemaRotation,
   onChangeCinemaRotation,
+  cinemaHiddenLocations,
+  onAddCinemaHiddenLocation,
+  onRemoveCinemaHiddenLocation,
   onResetData,
 }: SettingsViewProps) {
   const [editingHome, setEditingHome] = useState(false);
   const [addingWork, setAddingWork] = useState(false);
   const [excludeQuery, setExcludeQuery] = useState('');
+  const [addingCinemaHidden, setAddingCinemaHidden] = useState(false);
+  const [hiddenPickerTab, setHiddenPickerTab] = useState<'spots' | 'municipality' | 'coords'>('spots');
+  const [hiddenSpotQuery, setHiddenSpotQuery] = useState('');
+  const [hiddenMuniQuery, setHiddenMuniQuery] = useState('');
+  const [hiddenRadiusKm, setHiddenRadiusKm] = useState<number>(0.5);
+  const [hiddenCoordLabel, setHiddenCoordLabel] = useState('');
+  const [hiddenLatText, setHiddenLatText] = useState('');
+  const [hiddenLngText, setHiddenLngText] = useState('');
+  const [hiddenCoordError, setHiddenCoordError] = useState<string | null>(null);
 
   const excludeResults = useMemo(
     () => (excludeQuery.trim() ? searchMunicipalities(excludeQuery, 8) : []),
     [excludeQuery]
   );
+
+  const hiddenMuniResults = useMemo(
+    () => (hiddenMuniQuery.trim() ? searchMunicipalities(hiddenMuniQuery, 8) : []),
+    [hiddenMuniQuery]
+  );
+
+  const cinemaSpotCandidates = useMemo(() => {
+    const allSpots = buildPinnedSpotsFromTrips(allTrips, null, 0).sort(
+      (a, b) => b.durationMin - a.durationMin || b.visitCount - a.visitCount
+    );
+    const q = hiddenSpotQuery.trim().toLowerCase();
+    if (!q) return allSpots.slice(0, 30);
+    return allSpots
+      .filter((s) => {
+        const text = `${s.primaryPlaceName ?? ''} ${s.placeNames.join(' ')} ${s.fullLabel}`.toLowerCase();
+        return text.includes(q);
+      })
+      .slice(0, 30);
+  }, [allTrips, hiddenSpotQuery]);
 
   return (
     <div className="section-stack settings-page" role="tabpanel" aria-label="設定">
@@ -785,6 +821,332 @@ export function SettingsView({
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="settings-divider" />
+
+        <div id="settings-cinema-hidden-locations" className="settings-excluded-section">
+          <div className="settings-row-item" style={{ marginBottom: 10 }}>
+            <div className="settings-row-text">
+              <strong>軌跡アニメーションに表示したくない地点</strong>
+              <span>
+                実家や特定のスポットなど、サマリ集計には残しつつ軌跡アニメーション・動画に表示したくない地点を設定できます
+              </span>
+            </div>
+            <button
+              id="btn-add-cinema-hidden"
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                setAddingCinemaHidden((v) => !v);
+                setHiddenCoordError(null);
+              }}
+            >
+              {addingCinemaHidden ? (
+                <>
+                  <X size={13} aria-hidden="true" />
+                  閉じる
+                </>
+              ) : (
+                <>
+                  <Plus size={13} aria-hidden="true" />
+                  地点を追加
+                </>
+              )}
+            </button>
+          </div>
+
+          {addingCinemaHidden && (
+            <div id="cinema-hidden-picker" className="location-picker-panel" style={{ marginBottom: 12 }}>
+              <div className="location-picker-head">
+                <strong>非表示にする地点を選択</strong>
+                <button
+                  type="button"
+                  className="btn-icon-subtle"
+                  aria-label="ピッカーを閉じる"
+                  onClick={() => setAddingCinemaHidden(false)}
+                >
+                  <X size={15} aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="segmented" role="tablist" style={{ marginBottom: 10 }}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hiddenPickerTab === 'spots'}
+                  className={`segmented-btn ${hiddenPickerTab === 'spots' ? 'active' : ''}`}
+                  style={{ fontSize: '0.75rem', padding: '5px 10px' }}
+                  onClick={() => setHiddenPickerTab('spots')}
+                >
+                  滞在スポットから選択
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hiddenPickerTab === 'municipality'}
+                  className={`segmented-btn ${hiddenPickerTab === 'municipality' ? 'active' : ''}`}
+                  style={{ fontSize: '0.75rem', padding: '5px 10px' }}
+                  onClick={() => setHiddenPickerTab('municipality')}
+                >
+                  市区町村で指定
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hiddenPickerTab === 'coords'}
+                  className={`segmented-btn ${hiddenPickerTab === 'coords' ? 'active' : ''}`}
+                  style={{ fontSize: '0.75rem', padding: '5px 10px' }}
+                  onClick={() => setHiddenPickerTab('coords')}
+                >
+                  座標を指定
+                </button>
+              </div>
+
+              {hiddenPickerTab !== 'municipality' && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginBottom: 10,
+                    flexWrap: 'wrap',
+                    fontSize: '0.76rem',
+                    color: 'var(--ink-muted)',
+                  }}
+                >
+                  <span>非表示にする範囲:</span>
+                  <div className="segmented" role="radiogroup" aria-label="非表示半径">
+                    {[
+                      { km: 0.5, label: '半径500m' },
+                      { km: 2, label: '半径2km' },
+                      { km: 5, label: '半径5km' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.km}
+                        type="button"
+                        role="radio"
+                        aria-checked={hiddenRadiusKm === opt.km}
+                        className={`segmented-btn ${hiddenRadiusKm === opt.km ? 'active' : ''}`}
+                        style={{ fontSize: '0.72rem', padding: '3px 9px', minHeight: 26 }}
+                        onClick={() => setHiddenRadiusKm(opt.km)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {hiddenPickerTab === 'spots' && (
+                <div className="picker-search-wrap">
+                  <div className="picker-search-input-box" style={{ marginBottom: 8 }}>
+                    <Search size={14} aria-hidden="true" />
+                    <input
+                      type="text"
+                      className="picker-text-input"
+                      placeholder="スポット名・市区町村名で絞り込み..."
+                      value={hiddenSpotQuery}
+                      onChange={(e) => setHiddenSpotQuery(e.target.value)}
+                    />
+                  </div>
+                  <div className="picker-candidates-list" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                    {cinemaSpotCandidates.length === 0 ? (
+                      <div className="summary-empty-note" style={{ padding: '12px' }}>
+                        該当する滞在スポットがありません。
+                      </div>
+                    ) : (
+                      cinemaSpotCandidates.map((spot) => {
+                        const displayLabel = spot.primaryPlaceName
+                          ? `${spot.primaryPlaceName}（${spot.municipality}）`
+                          : spot.fullLabel;
+                        const spotId = `spot:${spot.center.lat.toFixed(4)},${spot.center.lng.toFixed(4)}`;
+                        const already = cinemaHiddenLocations.some((h) => h.id === spotId);
+                        return (
+                          <button
+                            key={spot.id}
+                            type="button"
+                            className="picker-candidate-row"
+                            disabled={already}
+                            onClick={() => {
+                              onAddCinemaHiddenLocation({
+                                id: spotId,
+                                kind: 'spot',
+                                label: displayLabel,
+                                lat: spot.center.lat,
+                                lng: spot.center.lng,
+                                radiusKm: hiddenRadiusKm,
+                              });
+                            }}
+                          >
+                            <div className="picker-candidate-main">
+                              <span className="picker-candidate-name">{displayLabel}</span>
+                              <span className="picker-candidate-sub tabular">
+                                {spot.fullLabel} · {spot.visitCount}回訪問
+                              </span>
+                            </div>
+                            <span className="picker-select-pill">
+                              {already ? '設定済み' : '非表示に追加'}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {hiddenPickerTab === 'municipality' && (
+                <div className="picker-search-wrap">
+                  <div className="picker-search-input-box">
+                    <Search size={14} aria-hidden="true" />
+                    <input
+                      type="text"
+                      className="picker-text-input"
+                      placeholder="非表示にしたい市区町村を検索（例: 鎌倉市、渋谷区）"
+                      value={hiddenMuniQuery}
+                      onChange={(e) => setHiddenMuniQuery(e.target.value)}
+                    />
+                  </div>
+                  {hiddenMuniResults.length > 0 && (
+                    <div className="picker-candidates-list" style={{ marginTop: 8 }}>
+                      {hiddenMuniResults.map((m) => {
+                        const muniId = `muni:${m.code}`;
+                        const already = cinemaHiddenLocations.some((h) => h.id === muniId);
+                        return (
+                          <button
+                            key={m.code}
+                            type="button"
+                            className="picker-candidate-row"
+                            disabled={already}
+                            onClick={() => {
+                              onAddCinemaHiddenLocation({
+                                id: muniId,
+                                kind: 'municipality',
+                                code: m.code,
+                                label: m.fullLabel,
+                              });
+                              setHiddenMuniQuery('');
+                            }}
+                          >
+                            <span className="picker-candidate-name">{m.fullLabel}</span>
+                            <span className="picker-select-pill">
+                              {already ? '設定済み' : '非表示に追加'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {hiddenPickerTab === 'coords' && (
+                <div className="picker-coords-form">
+                  <label className="picker-field" style={{ marginBottom: 8 }}>
+                    <span>表示名（任意）</span>
+                    <input
+                      type="text"
+                      className="picker-text-input"
+                      placeholder="例: 実家、友人の家"
+                      value={hiddenCoordLabel}
+                      onChange={(e) => setHiddenCoordLabel(e.target.value)}
+                    />
+                  </label>
+                  <div className="picker-coords-inputs">
+                    <label className="picker-field">
+                      <span>緯度 (Latitude)</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        className="picker-text-input tabular"
+                        placeholder="例: 35.68123"
+                        value={hiddenLatText}
+                        onChange={(e) => setHiddenLatText(e.target.value)}
+                      />
+                    </label>
+                    <label className="picker-field">
+                      <span>経度 (Longitude)</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        className="picker-text-input tabular"
+                        placeholder="例: 139.76712"
+                        value={hiddenLngText}
+                        onChange={(e) => setHiddenLngText(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  {hiddenCoordError && <p className="picker-error-text">{hiddenCoordError}</p>}
+                  <div className="picker-coords-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        const lat = Number(hiddenLatText.trim());
+                        const lng = Number(hiddenLngText.trim());
+                        if (
+                          !Number.isFinite(lat) ||
+                          !Number.isFinite(lng) ||
+                          lat < -90 ||
+                          lat > 90 ||
+                          lng < -180 ||
+                          lng > 180
+                        ) {
+                          setHiddenCoordError('有効な緯度（-90〜90）と経度（-180〜180）を入力してください。');
+                          return;
+                        }
+                        setHiddenCoordError(null);
+                        const muni = lookupMunicipality(lat, lng);
+                        const label = hiddenCoordLabel.trim() || `${muni.fullLabel}付近`;
+                        onAddCinemaHiddenLocation({
+                          id: `spot:${lat.toFixed(4)},${lng.toFixed(4)}`,
+                          kind: 'spot',
+                          label,
+                          lat,
+                          lng,
+                          radiusKm: hiddenRadiusKm,
+                        });
+                        setHiddenCoordLabel('');
+                        setHiddenLatText('');
+                        setHiddenLngText('');
+                      }}
+                    >
+                      <Check size={14} aria-hidden="true" />
+                      非表示地点に追加
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {cinemaHiddenLocations.length > 0 ? (
+            <div className="excluded-area-chips">
+              {cinemaHiddenLocations.map((loc) => (
+                <button
+                  key={loc.id}
+                  type="button"
+                  className="work-exclude-pill manual"
+                  title={`${loc.label} の非表示を解除`}
+                  onClick={() => onRemoveCinemaHiddenLocation(loc.id)}
+                >
+                  <EyeOff size={11} aria-hidden="true" />
+                  <span>
+                    {loc.label}
+                    {loc.kind === 'spot'
+                      ? `（半径${(loc.radiusKm ?? 0.5) < 1 ? `${Math.round((loc.radiusKm ?? 0.5) * 1000)}m` : `${loc.radiusKm}km`}）`
+                      : ''}
+                  </span>
+                  <X size={11} aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="settings-muted-note">
+              軌跡アニメーションで非表示に設定されている地点はありません。
+            </p>
+          )}
         </div>
       </section>
 

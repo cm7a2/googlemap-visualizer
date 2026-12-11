@@ -3,6 +3,7 @@ import {
   Compass,
   FolderOpen,
   Image as ImageIcon,
+  Map as MapIcon,
   MapPin,
   Route,
   Settings,
@@ -12,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ImportView } from './components/ImportView';
 import { OutingList } from './components/OutingList';
 import { PeriodFilterBar } from './components/PeriodFilterBar';
+import { PinnedSpotsMapView } from './components/PinnedSpotsMapView';
 import { SettingsView, type SavedLocationOverride } from './components/SettingsView';
 import { SummaryDashboard } from './components/SummaryDashboard';
 import { SummaryImageCard } from './components/SummaryImageCard';
@@ -31,6 +33,7 @@ import type {
 import {
   aggregateOutingAreas,
   aggregateOutingPlaces,
+  buildOutingTimeSeries,
   computeFirstTimeVisits,
   computePeriodMonthCount,
   computeSummaryInsights,
@@ -61,6 +64,7 @@ import {
 import {
   buildOutingRouteTrack,
   buildPeriodOutingTrack,
+  buildPinnedSpotsFromTrips,
   type AnimatedOutingTrack,
 } from './utils/routeAnimation';
 import { buildSampleTimelineJson } from './utils/sampleData';
@@ -69,13 +73,16 @@ import {
   clearHomeOverride,
   clearWorkOverride,
   loadAppSettings,
+  loadCinemaHiddenLocations,
   loadExcludedAreas,
   loadHomeOverride,
   loadWorkOverride,
   saveAppSettings,
+  saveCinemaHiddenLocations,
   saveExcludedAreas,
   saveHomeOverride,
   saveWorkOverride,
+  type CinemaHiddenLocation,
 } from './utils/settingsStorage';
 import { parseTimelineFiles } from './utils/timelineParser';
 import type { WorkerMessage } from './workers/parseWorker';
@@ -102,10 +109,14 @@ export default function App() {
   }));
   const [thresholdKm, setThresholdKm] = useState<OutingThresholdKm>(initialSettings.thresholdKm);
   const [cinemaSelection, setCinemaSelection] = useState<CinemaSelection>({ kind: 'period' });
+  const [mapViewMode, setMapViewMode] = useState<'pins' | 'cinema'>('pins');
   const [areaFilter, setAreaFilter] = useState<AreaFilter>(null);
   const [overnightOnly, setOvernightOnly] = useState(false);
   const [mapModalPref, setMapModalPref] = useState<string | null>(null);
   const [excludedAreas, setExcludedAreas] = useState<ExcludedArea[]>(() => loadExcludedAreas());
+  const [cinemaHiddenLocations, setCinemaHiddenLocations] = useState<CinemaHiddenLocation[]>(() =>
+    loadCinemaHiddenLocations()
+  );
   const [homeOverride, setHomeOverride] = useState<SavedLocationOverride | null>(() =>
     loadHomeOverride()
   );
@@ -563,6 +574,23 @@ export default function App() {
     return scopedTrips.filter((t) => t.municipalities.some((m) => m.code === areaFilter.value));
   }, [scopedTrips, areaFilter, customNames]);
 
+  const handleAddCinemaHiddenLocation = useCallback((item: CinemaHiddenLocation) => {
+    setCinemaHiddenLocations((prev) => {
+      if (prev.some((x) => x.id === item.id)) return prev;
+      const next = [...prev, item];
+      saveCinemaHiddenLocations(next);
+      return next;
+    });
+  }, []);
+
+  const handleRemoveCinemaHiddenLocation = useCallback((id: string) => {
+    setCinemaHiddenLocations((prev) => {
+      const next = prev.filter((x) => x.id !== id);
+      saveCinemaHiddenLocations(next);
+      return next;
+    });
+  }, []);
+
   const periodTitle = useMemo(() => {
     const suffix = overnightOnly ? '（宿泊）' : '';
     if (period.mode === 'year') return `${period.year}年のおでかけ軌跡${suffix}`;
@@ -570,25 +598,52 @@ export default function App() {
     return `全期間のおでかけ軌跡${suffix}`;
   }, [period, overnightOnly]);
 
+  const pinnedMapTitle = useMemo(() => {
+    const suffix = overnightOnly ? '（宿泊）' : '';
+    if (period.mode === 'year') return `${period.year}年の滞在地${suffix}`;
+    if (period.mode === 'month') return `${period.year}年${period.month}月の滞在地${suffix}`;
+    return `全期間の滞在地${suffix}`;
+  }, [period, overnightOnly]);
+
   const maskHomeRadiusKm = hideHomeVicinity ? 5 : 0;
 
-  // Active cinema track for the Trajectory Animation tab (individual outing OR full period)
+  // All stayed spots for the label-free Pinned Map mode
+  const pinnedSpots = useMemo(() => {
+    if (activeTab !== 'animation') return [];
+    return buildPinnedSpotsFromTrips(filteredTrips, homeBase, maskHomeRadiusKm);
+  }, [activeTab, filteredTrips, homeBase, maskHomeRadiusKm]);
+
+  // Active cinema track for the Map tab Trajectory Animation mode (individual outing OR full period)
   const activeCinemaTrack: AnimatedOutingTrack | null = useMemo(() => {
     if (activeTab !== 'animation') return null;
     if (cinemaSelection.kind === 'trip') {
       const trip = filteredTrips.find((t) => t.id === cinemaSelection.tripId);
       if (trip) {
-        return buildOutingRouteTrack(trip, homeBase, maskHomeRadiusKm);
+        return buildOutingRouteTrack(trip, homeBase, maskHomeRadiusKm, cinemaHiddenLocations);
       }
     }
-    return buildPeriodOutingTrack(filteredTrips, homeBase, periodTitle, maskHomeRadiusKm);
-  }, [activeTab, cinemaSelection, filteredTrips, homeBase, periodTitle, maskHomeRadiusKm]);
+    return buildPeriodOutingTrack(
+      filteredTrips,
+      homeBase,
+      periodTitle,
+      maskHomeRadiusKm,
+      cinemaHiddenLocations
+    );
+  }, [
+    activeTab,
+    cinemaSelection,
+    filteredTrips,
+    homeBase,
+    periodTitle,
+    maskHomeRadiusKm,
+    cinemaHiddenLocations,
+  ]);
 
   // Chronological Left (昔) / Right (最近) button navigation for individual outings, years, and months
   const cinemaOutingNav: CinemaOutingNav | undefined = useMemo(() => {
     if (activeTab !== 'animation') return undefined;
 
-    if (cinemaSelection.kind === 'trip') {
+    if (mapViewMode === 'cinema' && cinemaSelection.kind === 'trip') {
       if (filteredTrips.length <= 1) return undefined;
       const chronological = [...filteredTrips].sort((a, b) => a.startMs - b.startMs);
       const idx = chronological.findIndex((t) => t.id === cinemaSelection.tripId);
@@ -687,18 +742,27 @@ export default function App() {
     }
 
     return undefined;
-  }, [activeTab, cinemaSelection, filteredTrips, allTrips, period, overnightOnly]);
+  }, [activeTab, mapViewMode, cinemaSelection, filteredTrips, allTrips, period, overnightOnly]);
 
   const totalOutingDays = useMemo(
     () => scopedTrips.reduce((sum, t) => sum + t.days, 0),
     [scopedTrips]
   );
 
+  // Align Summary distance strictly with detected outings so Summary KPI, Chart, Poster, and Trajectory Animation match 100%
   const summaryTotalDistanceKm = useMemo(() => {
     const outingMoveKm = scopedTrips.reduce((sum, t) => sum + t.totalMoveDistanceKm, 0);
-    if (overnightOnly) return outingMoveKm;
-    return (analytics?.totalDistanceKm ?? 0) > 0 ? analytics!.totalDistanceKm : outingMoveKm;
-  }, [scopedTrips, overnightOnly, analytics]);
+    if (outingMoveKm > 0 || scopedTrips.length === 0) return outingMoveKm;
+    return analytics?.totalDistanceKm ?? 0;
+  }, [scopedTrips, analytics]);
+
+  const outingTimeSeries = useMemo(() => {
+    if (!timelineData) return [];
+    const ts = buildOutingTimeSeries(scopedTrips, period, timelineData.availableYears);
+    const tsSum = ts.reduce((s, b) => s + b.totalDistanceKm, 0);
+    if (tsSum > 0 || scopedTrips.length === 0) return ts;
+    return analytics?.timeSeries ?? ts;
+  }, [timelineData, scopedTrips, period, analytics]);
 
   const periodMonthCount = useMemo(
     () => (timelineData ? computePeriodMonthCount(timelineData, period) : 1),
@@ -727,8 +791,8 @@ export default function App() {
       prefectures: outingAreas.prefectures,
       overseasCountries: outingAreas.overseasCountries,
       municipalities: outingAreas.municipalities,
-      totalPeriodDistanceKm: analytics.totalDistanceKm,
-      timeSeries: analytics.timeSeries,
+      totalPeriodDistanceKm: summaryTotalDistanceKm,
+      timeSeries: outingTimeSeries,
       transportStats: analytics.transportStats,
       homeBase,
       hideHomeVicinity,
@@ -740,6 +804,8 @@ export default function App() {
     period,
     scopedTrips,
     outingAreas,
+    summaryTotalDistanceKm,
+    outingTimeSeries,
     homeBase,
     hideHomeVicinity,
     overnightOnly,
@@ -749,6 +815,7 @@ export default function App() {
   const handleSelectTrip = useCallback((trip: DetectedTrip) => {
     setMapModalPref(null);
     setCinemaSelection({ kind: 'trip', tripId: trip.id });
+    setMapViewMode('cinema');
     setActiveTab('animation');
   }, []);
 
@@ -844,8 +911,47 @@ export default function App() {
           />
         </main>
       ) : activeTab === 'animation' ? (
-        <main className="animation-tab-main" aria-label="軌跡アニメーション">
-          {activeCinemaTrack ? (
+        <main className="animation-tab-main" aria-label="マップ">
+          {/* Floating Mode Toggle inside Map Tab: ピン留め (ラベルなし) ⇔ 軌跡アニメーション */}
+          {(pinnedSpots.length > 0 || activeCinemaTrack) && (
+            <div
+              id="map-mode-toggle"
+              className="map-mode-toggle-floating"
+              role="tablist"
+              aria-label="マップ表示モード"
+            >
+              <button
+                id="map-mode-pins"
+                type="button"
+                role="tab"
+                aria-selected={mapViewMode === 'pins'}
+                className={`map-mode-toggle-btn ${mapViewMode === 'pins' ? 'active' : ''}`}
+                onClick={() => setMapViewMode('pins')}
+              >
+                <MapPin size={13} aria-hidden="true" />
+                <span>ピン留め</span>
+              </button>
+              <button
+                id="map-mode-cinema"
+                type="button"
+                role="tab"
+                aria-selected={mapViewMode === 'cinema'}
+                className={`map-mode-toggle-btn ${mapViewMode === 'cinema' ? 'active' : ''}`}
+                onClick={() => setMapViewMode('cinema')}
+              >
+                <Route size={13} aria-hidden="true" />
+                <span>軌跡アニメ</span>
+              </button>
+            </div>
+          )}
+
+          {mapViewMode === 'pins' && pinnedSpots.length > 0 ? (
+            <PinnedSpotsMapView
+              spots={pinnedSpots}
+              title={pinnedMapTitle}
+              outingNav={cinemaOutingNav}
+            />
+          ) : mapViewMode === 'cinema' && activeCinemaTrack ? (
             <TrajectoryCinemaModal
               key={activeCinemaTrack.trackId}
               track={activeCinemaTrack}
@@ -862,8 +968,8 @@ export default function App() {
           ) : (
             <div className="animation-empty-stage">
               <div className="surface-card animation-empty-card">
-                <Route size={28} style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                <h2 className="card-title">表示できる軌跡データがありません</h2>
+                <MapIcon size={28} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                <h2 className="card-title">表示できるマップデータがありません</h2>
                 <p className="card-subtitle">
                   現在の条件（{overnightOnly ? '宿泊のみ · ' : ''}
                   自宅から {thresholdKm}km+）に該当するおでかけがありません。
@@ -901,7 +1007,7 @@ export default function App() {
               period={period}
               periodMonthCount={periodMonthCount}
               summaryTotalDistanceKm={summaryTotalDistanceKm}
-              totalTimeSeriesDistanceKm={analytics.totalDistanceKm}
+              totalTimeSeriesDistanceKm={summaryTotalDistanceKm}
               scopedTrips={scopedTrips}
               totalOutingDays={totalOutingDays}
               prefectures={outingAreas.prefectures}
@@ -911,7 +1017,7 @@ export default function App() {
               firstTimeVisits={firstTimeVisits}
               insights={summaryInsights}
               transportStats={analytics.transportStats}
-              timeSeries={analytics.timeSeries}
+              timeSeries={outingTimeSeries}
               onDrillDownPeriod={(year, month) => {
                 setAreaFilter(null);
                 setCinemaSelection({ kind: 'period' });
@@ -1020,13 +1126,16 @@ export default function App() {
               onChangeCinemaSpeed={setCinemaSpeed}
               cinemaRotation={cinemaRotation}
               onChangeCinemaRotation={setCinemaRotation}
+              cinemaHiddenLocations={cinemaHiddenLocations}
+              onAddCinemaHiddenLocation={handleAddCinemaHiddenLocation}
+              onRemoveCinemaHiddenLocation={handleRemoveCinemaHiddenLocation}
               onResetData={handleResetData}
             />
           )}
         </main>
       )}
 
-      {/* Persistent 5-Tab Bottom Navigation: サマリ / お出かけ / 軌跡 / 画像 / 設定 */}
+      {/* Persistent 5-Tab Bottom Navigation: サマリ / お出かけ / マップ / 画像 / 設定 */}
       {timelineData && analytics && (
         <nav className="app-bottom-tabs" role="tablist" aria-label="ページ切替">
           <div className="app-bottom-tabs-inner">
@@ -1063,8 +1172,8 @@ export default function App() {
               className={`app-bottom-tab-btn ${activeTab === 'animation' ? 'active' : ''}`}
               onClick={() => setActiveTab('animation')}
             >
-              <Route size={18} aria-hidden="true" />
-              <span>軌跡</span>
+              <MapIcon size={18} aria-hidden="true" />
+              <span>マップ</span>
             </button>
 
             <button

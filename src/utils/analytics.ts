@@ -1932,6 +1932,24 @@ function buildMonthlyBuckets(
   return buckets;
 }
 
+/**
+ * Builds time-series distance buckets strictly from detected outing trips so that
+ * Summary KPI total distance, TimeSeriesChart total, and Trajectory Animation distance stay 100% aligned.
+ */
+export function buildOutingTimeSeries(
+  trips: DetectedTrip[],
+  period: PeriodFilter,
+  availableYears: number[]
+): TimeSeriesBucket[] {
+  const visits: VisitRecord[] = [];
+  const activities: ActivityRecord[] = [];
+  for (const trip of trips) {
+    for (const v of trip.visits) visits.push(v);
+    for (const a of trip.activities) activities.push(a);
+  }
+  return buildTimeSeries(visits, activities, period, availableYears);
+}
+
 export const JAPAN_REGIONS: ReadonlyArray<{
   id: string;
   label: string;

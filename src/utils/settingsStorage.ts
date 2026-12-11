@@ -248,3 +248,65 @@ export function loadExcludedAreas(): ExcludedAreaItem[] {
 export function saveExcludedAreas(next: ExcludedAreaItem[]): void {
   writeStoredString(EXCLUDED_AREAS_KEY, JSON.stringify(next));
 }
+
+export const CINEMA_HIDDEN_LOCATIONS_KEY = 'odekake_cinema_hidden_locations_v1';
+
+export interface CinemaHiddenLocation {
+  id: string;
+  kind: 'spot' | 'municipality';
+  label: string;
+  /** Municipality code when kind === 'municipality' */
+  code?: string;
+  /** Coordinates & masking radius (km) when kind === 'spot' */
+  lat?: number;
+  lng?: number;
+  radiusKm?: number;
+}
+
+function isValidCinemaHiddenLocation(item: unknown): item is CinemaHiddenLocation {
+  if (!item || typeof item !== 'object') return false;
+  const obj = item as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !obj.id || typeof obj.label !== 'string' || !obj.label) {
+    return false;
+  }
+  if (obj.kind === 'municipality') {
+    return typeof obj.code === 'string' && obj.code.length > 0;
+  }
+  if (obj.kind === 'spot') {
+    return (
+      typeof obj.lat === 'number' &&
+      Number.isFinite(obj.lat) &&
+      typeof obj.lng === 'number' &&
+      Number.isFinite(obj.lng)
+    );
+  }
+  return false;
+}
+
+export function loadCinemaHiddenLocations(): CinemaHiddenLocation[] {
+  try {
+    const raw = readStoredString(CINEMA_HIDDEN_LOCATIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(isValidCinemaHiddenLocation)
+      .map((item) =>
+        item.kind === 'spot'
+          ? {
+              ...item,
+              radiusKm:
+                typeof item.radiusKm === 'number' && Number.isFinite(item.radiusKm) && item.radiusKm > 0
+                  ? item.radiusKm
+                  : 0.5,
+            }
+          : item
+      );
+  } catch {
+    return [];
+  }
+}
+
+export function saveCinemaHiddenLocations(next: CinemaHiddenLocation[]): void {
+  writeStoredString(CINEMA_HIDDEN_LOCATIONS_KEY, JSON.stringify(next));
+}
