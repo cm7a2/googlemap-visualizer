@@ -66,75 +66,24 @@ import {
 } from './utils/routeAnimation';
 import { buildSampleTimelineJson } from './utils/sampleData';
 import type { SummaryPosterInput } from './utils/summaryImageRenderer';
+import {
+  clearHomeOverride,
+  clearWorkOverride,
+  loadAppSettings,
+  loadExcludedAreas,
+  loadHomeOverride,
+  loadWorkOverride,
+  saveAppSettings,
+  saveExcludedAreas,
+  saveHomeOverride,
+  saveWorkOverride,
+} from './utils/settingsStorage';
 import { parseTimelineFiles } from './utils/timelineParser';
 import type { WorkerMessage } from './workers/parseWorker';
-
-const EXCLUDED_AREAS_STORAGE_KEY = 'odekake_excluded_areas_v1';
-const HOME_OVERRIDE_STORAGE_KEY = 'odekake_home_override_v1';
-const WORK_OVERRIDE_STORAGE_KEY = 'odekake_work_override_v1';
 
 interface ExcludedArea {
   code: string;
   label: string;
-}
-
-function loadExcludedAreas(): ExcludedArea[] {
-  try {
-    const raw = window.localStorage.getItem(EXCLUDED_AREAS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is ExcludedArea =>
-        item && typeof item.code === 'string' && typeof item.label === 'string'
-    );
-  } catch {
-    return [];
-  }
-}
-
-function isValidLocationOverride(item: unknown): item is SavedLocationOverride {
-  if (!item || typeof item !== 'object') return false;
-  const obj = item as Record<string, unknown>;
-  return (
-    typeof obj.lat === 'number' &&
-    Number.isFinite(obj.lat) &&
-    typeof obj.lng === 'number' &&
-    Number.isFinite(obj.lng) &&
-    typeof obj.areaLabel === 'string' &&
-    typeof obj.source === 'string'
-  );
-}
-
-function loadHomeOverride(): SavedLocationOverride | null {
-  try {
-    const raw = window.localStorage.getItem(HOME_OVERRIDE_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    return isValidLocationOverride(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function loadWorkOverride(): SavedLocationOverride[] | null {
-  try {
-    const raw = window.localStorage.getItem(WORK_OVERRIDE_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return null;
-    const seen = new Set<string>();
-    const deduped: SavedLocationOverride[] = [];
-    for (const item of parsed) {
-      if (!isValidLocationOverride(item)) continue;
-      if (seen.has(item.areaLabel)) continue;
-      seen.add(item.areaLabel);
-      deduped.push(item);
-    }
-    return deduped;
-  } catch {
-    return null;
-  }
 }
 
 function isOvernightTrip(trip: DetectedTrip): boolean {
@@ -144,6 +93,7 @@ function isOvernightTrip(trip: DetectedTrip): boolean {
 type AreaFilter = OutingAreaFilter | null;
 
 export default function App() {
+  const initialSettings = useMemo(() => loadAppSettings(), []);
   const [timelineData, setTimelineData] = useState<ParsedTimelineData | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>('summary');
   const [period, setPeriod] = useState<PeriodFilter>(() => ({
@@ -151,7 +101,7 @@ export default function App() {
     year: new Date().getFullYear(),
     month: 1,
   }));
-  const [thresholdKm, setThresholdKm] = useState<OutingThresholdKm>(30);
+  const [thresholdKm, setThresholdKm] = useState<OutingThresholdKm>(initialSettings.thresholdKm);
   const [cinemaSelection, setCinemaSelection] = useState<CinemaSelection>({ kind: 'period' });
   const [areaFilter, setAreaFilter] = useState<AreaFilter>(null);
   const [overnightOnly, setOvernightOnly] = useState(false);
@@ -167,8 +117,13 @@ export default function App() {
   const [placeNameEntries, setPlaceNameEntries] = useState<Record<string, ResolvedPlaceEntry>>(
     () => loadPlaceNameEntries()
   );
-  const [excludeWorkplaces, setExcludeWorkplaces] = useState(true);
-  const [hideHomeVicinity, setHideHomeVicinity] = useState(true);
+  const [excludeWorkplaces, setExcludeWorkplaces] = useState(initialSettings.excludeWorkplaces);
+  const [hideHomeVicinity, setHideHomeVicinity] = useState(initialSettings.hideHomeVicinity);
+  const [cinemaTheme, setCinemaTheme] = useState<CinemaMapTheme>(initialSettings.cinemaTheme);
+  const [cinemaSpeed, setCinemaSpeed] = useState<CinemaPlaybackSpeed>(initialSettings.cinemaSpeed);
+  const [cinemaRotation, setCinemaRotation] = useState<CinemaRotationMode>(
+    initialSettings.cinemaRotation
+  );
 
   // Parsing state
   const [isParsing, setIsParsing] = useState(false);
@@ -176,9 +131,36 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
 
   const workerRef = useRef<Worker | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const [headerHeightPx, setHeaderHeightPx] = useState<number>(58);
   const hasTimelineDataRef = useRef(false);
   const lastCommittedNavRef = useRef<AppNavState | null>(null);
   const isRestoringHistoryRef = useRef(false);
+
+  useEffect(() => {
+    saveAppSettings({
+      thresholdKm,
+      excludeWorkplaces,
+      hideHomeVicinity,
+      cinemaTheme,
+      cinemaSpeed,
+      cinemaRotation,
+    });
+  }, [thresholdKm, excludeWorkplaces, hideHomeVicinity, cinemaTheme, cinemaSpeed, cinemaRotation]);
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const updateHeight = () => {
+      const next = Math.ceil(el.getBoundingClientRect().height);
+      if (next > 0) setHeaderHeightPx(next);
+    };
+    updateHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [timelineData, activeTab, period.mode]);
 
   useEffect(() => {
     return () => {
@@ -389,31 +371,19 @@ export default function App() {
 
   const handleSaveHome = useCallback((next: SavedLocationOverride) => {
     setHomeOverride(next);
-    try {
-      window.localStorage.setItem(HOME_OVERRIDE_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore storage quota errors
-    }
+    saveHomeOverride(next);
     setCinemaSelection({ kind: 'period' });
   }, []);
 
   const handleResetHome = useCallback(() => {
     setHomeOverride(null);
-    try {
-      window.localStorage.removeItem(HOME_OVERRIDE_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
+    clearHomeOverride();
     setCinemaSelection({ kind: 'period' });
   }, []);
 
   const persistWorkOverride = useCallback((next: SavedLocationOverride[]) => {
     setWorkOverride(next);
-    try {
-      window.localStorage.setItem(WORK_OVERRIDE_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore storage quota errors
-    }
+    saveWorkOverride(next);
     setCinemaSelection({ kind: 'period' });
   }, []);
 
@@ -436,11 +406,7 @@ export default function App() {
 
   const handleResetWorkBases = useCallback(() => {
     setWorkOverride(null);
-    try {
-      window.localStorage.removeItem(WORK_OVERRIDE_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
+    clearWorkOverride();
     setCinemaSelection({ kind: 'period' });
   }, []);
 
@@ -453,11 +419,7 @@ export default function App() {
     setExcludedAreas((prev) => {
       if (prev.some((a) => a.code === code)) return prev;
       const next = [...prev, { code, label }];
-      try {
-        window.localStorage.setItem(EXCLUDED_AREAS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
-      }
+      saveExcludedAreas(next);
       return next;
     });
     setAreaFilter((curr) => (curr?.kind === 'muni' && curr.value === code ? null : curr));
@@ -467,11 +429,7 @@ export default function App() {
   const handleRestoreArea = useCallback((code: string) => {
     setExcludedAreas((prev) => {
       const next = prev.filter((a) => a.code !== code);
-      try {
-        window.localStorage.setItem(EXCLUDED_AREAS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
+      saveExcludedAreas(next);
       return next;
     });
   }, []);
@@ -613,10 +571,6 @@ export default function App() {
     if (period.mode === 'month') return `${period.year}年${period.month}月のおでかけ軌跡${suffix}`;
     return `全期間のおでかけ軌跡${suffix}`;
   }, [period, overnightOnly]);
-
-  const [cinemaTheme, setCinemaTheme] = useState<CinemaMapTheme>('dark');
-  const [cinemaSpeed, setCinemaSpeed] = useState<CinemaPlaybackSpeed>(1);
-  const [cinemaRotation, setCinemaRotation] = useState<CinemaRotationMode>('dynamic');
 
   const maskHomeRadiusKm = hideHomeVicinity ? 5 : 0;
 
@@ -819,13 +773,14 @@ export default function App() {
   }, []);
 
   const isAnimationTab = Boolean(timelineData && analytics && activeTab === 'animation');
-  const showPeriodBar = Boolean(
-    timelineData && analytics && activeTab !== 'animation' && activeTab !== 'settings'
-  );
+  const showPeriodBar = Boolean(timelineData && analytics);
 
   return (
-    <div className={`app-shell ${isAnimationTab ? 'animation-tab-active' : ''}`}>
-      <header className="app-header">
+    <div
+      className={`app-shell ${isAnimationTab ? 'animation-tab-active' : ''}`}
+      style={{ ['--effective-header-height' as string]: `${headerHeightPx}px` }}
+    >
+      <header ref={headerRef} className="app-header">
         <div className="app-header-inner">
           <div className="brand">
             <div className="brand-mark" aria-hidden="true">
@@ -840,6 +795,21 @@ export default function App() {
               </span>
             </div>
           </div>
+
+          {showPeriodBar && timelineData && (
+            <div className="header-period-slot">
+              <PeriodFilterBar
+                period={period}
+                availableYears={timelineData.availableYears}
+                availableMonthsByYear={timelineData.availableMonthsByYear}
+                onChangePeriod={(next) => {
+                  setPeriod(next);
+                  setCinemaSelection({ kind: 'period' });
+                  setAreaFilter(null);
+                }}
+              />
+            </div>
+          )}
 
           <div className="header-actions">
             <span
@@ -864,19 +834,6 @@ export default function App() {
           </div>
         </div>
       </header>
-
-      {showPeriodBar && timelineData && (
-        <PeriodFilterBar
-          period={period}
-          availableYears={timelineData.availableYears}
-          availableMonthsByYear={timelineData.availableMonthsByYear}
-          onChangePeriod={(next) => {
-            setPeriod(next);
-            setCinemaSelection({ kind: 'period' });
-            setAreaFilter(null);
-          }}
-        />
-      )}
 
       {!timelineData || !analytics ? (
         <main className="main-content outing-main-content">

@@ -90,99 +90,95 @@ export function PeriodFilterBar({
     availableMonthsByYear[period.year] ?? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
   return (
-    <div className="period-bar" role="region" aria-label="表示期間とおでかけ距離フィルタ">
-      <div className="period-bar-inner">
-        <div className="period-controls">
-          <div className="segmented" role="tablist" aria-label="集計期間">
-            <button
-              id="filter-mode-all"
-              type="button"
-              role="tab"
-              aria-selected={period.mode === 'all'}
-              className={`segmented-btn ${period.mode === 'all' ? 'active' : ''}`}
-              onClick={() => setMode('all')}
-            >
-              全期間
-            </button>
-            <button
-              id="filter-mode-year"
-              type="button"
-              role="tab"
-              aria-selected={period.mode === 'year'}
-              className={`segmented-btn ${period.mode === 'year' ? 'active' : ''}`}
-              onClick={() => setMode('year')}
-            >
-              年単位
-            </button>
-            <button
-              id="filter-mode-month"
-              type="button"
-              role="tab"
-              aria-selected={period.mode === 'month'}
-              className={`segmented-btn ${period.mode === 'month' ? 'active' : ''}`}
-              onClick={() => setMode('month')}
-            >
-              月単位
-            </button>
-          </div>
-
-          {period.mode !== 'all' && (
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <button
-                id="btn-period-prev"
-                type="button"
-                className="stepper-btn"
-                aria-label="前の期間"
-                disabled={!canPrev}
-                onClick={onPrev}
-              >
-                <ChevronLeft size={16} aria-hidden="true" />
-              </button>
-
-              <select
-                id="select-period-year"
-                aria-label="年を選択"
-                className="period-select tabular"
-                value={period.year}
-                onChange={(e) => handleYearChange(Number(e.target.value))}
-              >
-                {yearsDesc.map((y) => (
-                  <option key={y} value={y}>
-                    {y}年
-                  </option>
-                ))}
-              </select>
-
-              {period.mode === 'month' && (
-                <select
-                  id="select-period-month"
-                  aria-label="月を選択"
-                  className="period-select tabular"
-                  value={period.month}
-                  onChange={(e) => onChangePeriod({ ...period, month: Number(e.target.value) })}
-                >
-                  {currentYearMonths.map((m) => (
-                    <option key={m} value={m}>
-                      {m}月
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <button
-                id="btn-period-next"
-                type="button"
-                className="stepper-btn"
-                aria-label="次の期間"
-                disabled={!canNext}
-                onClick={onNext}
-              >
-                <ChevronRight size={16} aria-hidden="true" />
-              </button>
-            </div>
-          )}
-        </div>
+    <div className="period-controls" role="region" aria-label="表示期間フィルタ">
+      <div className="segmented" role="tablist" aria-label="集計期間">
+        <button
+          id="filter-mode-all"
+          type="button"
+          role="tab"
+          aria-selected={period.mode === 'all'}
+          className={`segmented-btn ${period.mode === 'all' ? 'active' : ''}`}
+          onClick={() => setMode('all')}
+        >
+          全期間
+        </button>
+        <button
+          id="filter-mode-year"
+          type="button"
+          role="tab"
+          aria-selected={period.mode === 'year'}
+          className={`segmented-btn ${period.mode === 'year' ? 'active' : ''}`}
+          onClick={() => setMode('year')}
+        >
+          年単位
+        </button>
+        <button
+          id="filter-mode-month"
+          type="button"
+          role="tab"
+          aria-selected={period.mode === 'month'}
+          className={`segmented-btn ${period.mode === 'month' ? 'active' : ''}`}
+          onClick={() => setMode('month')}
+        >
+          月単位
+        </button>
       </div>
+
+      {period.mode !== 'all' && (
+        <div className="period-stepper-group">
+          <button
+            id="btn-period-prev"
+            type="button"
+            className="stepper-btn"
+            aria-label="前の期間"
+            disabled={!canPrev}
+            onClick={onPrev}
+          >
+            <ChevronLeft size={16} aria-hidden="true" />
+          </button>
+
+          <select
+            id="select-period-year"
+            aria-label="年を選択"
+            className="period-select tabular"
+            value={period.year}
+            onChange={(e) => handleYearChange(Number(e.target.value))}
+          >
+            {yearsDesc.map((y) => (
+              <option key={y} value={y}>
+                {y}年
+              </option>
+            ))}
+          </select>
+
+          {period.mode === 'month' && (
+            <select
+              id="select-period-month"
+              aria-label="月を選択"
+              className="period-select tabular"
+              value={period.month}
+              onChange={(e) => onChangePeriod({ ...period, month: Number(e.target.value) })}
+            >
+              {currentYearMonths.map((m) => (
+                <option key={m} value={m}>
+                  {m}月
+                </option>
+              ))}
+            </select>
+          )}
+
+          <button
+            id="btn-period-next"
+            type="button"
+            className="stepper-btn"
+            aria-label="次の期間"
+            disabled={!canNext}
+            onClick={onNext}
+          >
+            <ChevronRight size={16} aria-hidden="true" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -397,7 +397,110 @@ export function SettingsView({
 
   return (
     <div className="section-stack settings-page" role="tabpanel" aria-label="設定">
-      {/* 1. Home Location Settings */}
+      {/* 1. Outing Threshold & Excluded Areas (Most Basic Setting First) */}
+      <section id="settings-detection" className="surface-card" aria-label="おでかけ判定・除外エリア">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title summary-card-heading">
+              <Compass size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+              おでかけ判定・除外エリア
+            </h2>
+            <p className="card-subtitle">
+              おでかけとして集計する自宅からの距離基準と、除外したいエリアを管理します（設定はCookieに自動保存）
+            </p>
+          </div>
+        </div>
+
+        <div className="settings-row-item">
+          <div className="settings-row-text">
+            <strong>おでかけ判定距離（自宅から）</strong>
+            <span>自宅からこの距離以上離れ、1時間以上滞在した地域をおでかけとして集計します（既定: 10km+ / 軌跡では5分以上の滞在にピン表示）</span>
+          </div>
+          <div className="segmented" role="radiogroup" aria-label="自宅からの距離しきい値">
+            {OUTING_THRESHOLDS_KM.map((km) => (
+              <button
+                key={km}
+                id={`settings-threshold-${km}`}
+                type="button"
+                role="radio"
+                aria-checked={thresholdKm === km}
+                className={`segmented-btn tabular ${thresholdKm === km ? 'active' : ''}`}
+                style={{ padding: '5px 10px', minHeight: 30, fontSize: '0.78rem' }}
+                onClick={() => onChangeThresholdKm(km)}
+              >
+                {km}km+
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="settings-divider" />
+
+        <div className="settings-excluded-section">
+          <div className="settings-row-text" style={{ marginBottom: 8 }}>
+            <strong>手動で除外する市区町村</strong>
+            <span>実家や定期的な訪問先など、おでかけ集計に含めたくない市区町村を除外できます</span>
+          </div>
+
+          <div className="picker-search-input-box" style={{ maxWidth: 420 }}>
+            <Search size={14} aria-hidden="true" />
+            <input
+              type="text"
+              className="picker-text-input"
+              placeholder="除外したい市区町村を検索して追加..."
+              value={excludeQuery}
+              onChange={(e) => setExcludeQuery(e.target.value)}
+            />
+          </div>
+
+          {excludeResults.length > 0 && (
+            <div className="picker-candidates-list" style={{ marginTop: 8, maxWidth: 420 }}>
+              {excludeResults.map((m) => {
+                const already = excludedAreas.some((a) => a.code === m.code);
+                return (
+                  <button
+                    key={m.code}
+                    type="button"
+                    className="picker-candidate-row"
+                    disabled={already}
+                    onClick={() => {
+                      onExcludeArea(m.code, m.fullLabel);
+                      setExcludeQuery('');
+                    }}
+                  >
+                    <span className="picker-candidate-name">{m.fullLabel}</span>
+                    <span className="picker-select-pill">
+                      {already ? '除外済み' : '除外に追加'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {excludedAreas.length > 0 ? (
+            <div className="excluded-area-chips">
+              {excludedAreas.map((area) => (
+                <button
+                  key={area.code}
+                  type="button"
+                  className="work-exclude-pill manual"
+                  title={`${area.label}の除外を解除`}
+                  onClick={() => onRestoreArea(area.code)}
+                >
+                  <EyeOff size={11} aria-hidden="true" />
+                  <span>{area.label}</span>
+                  <X size={11} aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="settings-muted-note">手動除外されている市区町村はありません。</p>
+          )}
+        </div>
+      </section>
+
+      {/* 2. Home Location Settings */}
       <section id="settings-home" className="surface-card" aria-label="自宅地点の設定">
         <div className="card-header">
           <div>
@@ -406,7 +509,7 @@ export function SettingsView({
               自宅の設定地点
             </h2>
             <p className="card-subtitle">
-              おでかけ距離の算出基準や自宅周辺マスクの起点になります（ブラウザ内に保存）
+              おでかけ距離の算出基準や自宅周辺マスクの起点になります（Cookieに保存）
             </p>
           </div>
           <div className="settings-head-actions">
@@ -481,7 +584,7 @@ export function SettingsView({
         )}
       </section>
 
-      {/* 2. Workplace Location Settings */}
+      {/* 3. Workplace Location Settings */}
       <section id="settings-work" className="surface-card" aria-label="職場地点の設定">
         <div className="card-header">
           <div>
@@ -596,132 +699,16 @@ export function SettingsView({
         )}
       </section>
 
-      {/* 3. Outing Threshold & Excluded Areas */}
-      <section id="settings-detection" className="surface-card" aria-label="おでかけ判定・除外エリア">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title summary-card-heading">
-              <Compass size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
-              おでかけ判定・除外エリア
-            </h2>
-            <p className="card-subtitle">
-              おでかけとして集計する自宅からの距離基準と、除外したいエリアを管理します
-            </p>
-          </div>
-        </div>
-
-        <div className="settings-row-item">
-          <div className="settings-row-text">
-            <strong>おでかけ判定距離（自宅から）</strong>
-            <span>自宅からこの距離以上離れ、1時間以上滞在した地域をおでかけとして集計します（軌跡アニメーションでは5分以上の滞在にピンを表示）</span>
-          </div>
-          <div className="segmented" role="radiogroup" aria-label="自宅からの距離しきい値">
-            {OUTING_THRESHOLDS_KM.map((km) => (
-              <button
-                key={km}
-                id={`settings-threshold-${km}`}
-                type="button"
-                role="radio"
-                aria-checked={thresholdKm === km}
-                className={`segmented-btn tabular ${thresholdKm === km ? 'active' : ''}`}
-                style={{ padding: '5px 10px', minHeight: 30, fontSize: '0.78rem' }}
-                onClick={() => onChangeThresholdKm(km)}
-              >
-                {km}km+
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="settings-divider" />
-
-        <div className="settings-excluded-section">
-          <div className="settings-row-text" style={{ marginBottom: 8 }}>
-            <strong>手動で除外する市区町村</strong>
-            <span>実家や定期的な訪問先など、おでかけ集計に含めたくない市区町村を除外できます</span>
-          </div>
-
-          <div className="picker-search-input-box" style={{ maxWidth: 420 }}>
-            <Search size={14} aria-hidden="true" />
-            <input
-              type="text"
-              className="picker-text-input"
-              placeholder="除外したい市区町村を検索して追加..."
-              value={excludeQuery}
-              onChange={(e) => setExcludeQuery(e.target.value)}
-            />
-          </div>
-
-          {excludeResults.length > 0 && (
-            <div className="picker-candidates-list" style={{ marginTop: 8, maxWidth: 420 }}>
-              {excludeResults.map((m) => {
-                const already = excludedAreas.some((a) => a.code === m.code);
-                return (
-                  <button
-                    key={m.code}
-                    type="button"
-                    className="picker-candidate-row"
-                    disabled={already}
-                    onClick={() => {
-                      onExcludeArea(m.code, m.fullLabel);
-                      setExcludeQuery('');
-                    }}
-                  >
-                    <span className="picker-candidate-name">{m.fullLabel}</span>
-                    <span className="picker-select-pill">
-                      {already ? '除外済み' : '除外に追加'}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {excludedAreas.length > 0 ? (
-            <div className="excluded-area-chips">
-              {excludedAreas.map((area) => (
-                <button
-                  key={area.code}
-                  type="button"
-                  className="work-exclude-pill manual"
-                  title={`${area.label}の除外を解除`}
-                  onClick={() => onRestoreArea(area.code)}
-                >
-                  <EyeOff size={11} aria-hidden="true" />
-                  <span>{area.label}</span>
-                  <X size={11} aria-hidden="true" />
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p className="settings-muted-note">手動除外されている市区町村はありません。</p>
-          )}
-        </div>
-      </section>
-
-      {/* 3b. Place Name Resolution (Google Places API New + Manual Labels) */}
-      <PlaceNameSettingsCard
-        trips={allTrips}
-        googleApiKey={googleApiKey}
-        onSaveGoogleApiKey={onSaveGoogleApiKey}
-        placeNameEntries={placeNameEntries}
-        onSaveManualPlaceName={onSaveManualPlaceName}
-        onResolveApiPlaceName={onResolveApiPlaceName}
-        onDeletePlaceName={onDeletePlaceName}
-        onClearApiCache={onClearApiCache}
-        onImportPlaceNames={onImportPlaceNames}
-      />
-
-      {/* 4. Privacy & Cinema Animation Defaults */}
-      <section id="settings-privacy-cinema" className="surface-card" aria-label="プライバシーと軌跡アニメーション設定">
+      {/* 4. Privacy Settings */}
+      <section id="settings-privacy" className="surface-card" aria-label="プライバシー設定">
         <div className="card-header">
           <div>
             <h2 className="card-title summary-card-heading">
               <Shield size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
-              プライバシー・軌跡アニメーション設定
+              プライバシー設定
             </h2>
             <p className="card-subtitle">
-              SNS共有時の自宅マスクと、軌跡アニメーションの既定設定をまとめて変更できます
+              SNS共有や動画書き出し時に自宅付近の位置情報を保護します
             </p>
           </div>
         </div>
@@ -745,8 +732,21 @@ export function SettingsView({
             </span>
           </button>
         </div>
+      </section>
 
-        <div className="settings-divider" />
+      {/* 5. Cinema Animation Defaults */}
+      <section id="settings-privacy-cinema" className="surface-card" aria-label="軌跡アニメーション設定">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title summary-card-heading">
+              <Orbit size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+              軌跡アニメーション設定
+            </h2>
+            <p className="card-subtitle">
+              軌跡マップの見た目・カメラ動作・再生速度の既定設定を変更できます
+            </p>
+          </div>
+        </div>
 
         <div className="settings-row-item">
           <div className="settings-row-text">
@@ -840,7 +840,20 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* 5. Data Management */}
+      {/* 6. Place Name Resolution (Advanced: Google Places API New + Manual Labels) */}
+      <PlaceNameSettingsCard
+        trips={allTrips}
+        googleApiKey={googleApiKey}
+        onSaveGoogleApiKey={onSaveGoogleApiKey}
+        placeNameEntries={placeNameEntries}
+        onSaveManualPlaceName={onSaveManualPlaceName}
+        onResolveApiPlaceName={onResolveApiPlaceName}
+        onDeletePlaceName={onDeletePlaceName}
+        onClearApiCache={onClearApiCache}
+        onImportPlaceNames={onImportPlaceNames}
+      />
+
+      {/* 7. Data Management */}
       <section id="settings-data" className="surface-card" aria-label="読み込みデータ管理">
         <div className="settings-row-item">
           <div className="settings-row-text">
