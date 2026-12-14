@@ -86,8 +86,10 @@ export function PeriodFilterBar({
       });
   }
 
-  const currentYearMonths =
-    availableMonthsByYear[period.year] ?? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  const monthOptions = [...allMonthPairs].reverse();
+  if (!monthOptions.some((p) => p.year === period.year && p.month === period.month)) {
+    monthOptions.unshift({ year: period.year, month: period.month });
+  }
 
   return (
     <div className="period-controls" role="region" aria-label="表示期間フィルタ">
@@ -137,31 +139,35 @@ export function PeriodFilterBar({
             <ChevronLeft size={16} aria-hidden="true" />
           </button>
 
-          <select
-            id="select-period-year"
-            aria-label="年を選択"
-            className="period-select tabular"
-            value={period.year}
-            onChange={(e) => handleYearChange(Number(e.target.value))}
-          >
-            {yearsDesc.map((y) => (
-              <option key={y} value={y}>
-                {y}年
-              </option>
-            ))}
-          </select>
-
-          {period.mode === 'month' && (
+          {period.mode === 'year' ? (
+            <select
+              id="select-period-year"
+              aria-label="年を選択"
+              className="period-select tabular"
+              value={period.year}
+              onChange={(e) => handleYearChange(Number(e.target.value))}
+            >
+              {yearsDesc.map((y) => (
+                <option key={y} value={y}>
+                  {y}年
+                </option>
+              ))}
+            </select>
+          ) : (
+            // 年月を1つのプルダウンに統合（狭い画面でも1行で見切れずに表示）
             <select
               id="select-period-month"
-              aria-label="月を選択"
+              aria-label="年月を選択"
               className="period-select tabular"
-              value={period.month}
-              onChange={(e) => onChangePeriod({ ...period, month: Number(e.target.value) })}
+              value={`${period.year}-${period.month}`}
+              onChange={(e) => {
+                const [y, m] = e.target.value.split('-').map(Number);
+                onChangePeriod({ mode: 'month', year: y, month: m });
+              }}
             >
-              {currentYearMonths.map((m) => (
-                <option key={m} value={m}>
-                  {m}月
+              {monthOptions.map((p) => (
+                <option key={`${p.year}-${p.month}`} value={`${p.year}-${p.month}`}>
+                  {p.year}年{p.month}月
                 </option>
               ))}
             </select>

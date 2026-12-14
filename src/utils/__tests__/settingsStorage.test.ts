@@ -4,14 +4,17 @@ import {
   DEFAULT_APP_SETTINGS,
   DEFAULT_OUTING_THRESHOLD_KM,
   SETTINGS_COOKIE_KEY,
+  HOME_HISTORY_KEY,
   HOME_OVERRIDE_KEY,
   WORK_OVERRIDE_KEY,
   EXCLUDED_AREAS_KEY,
+  clearHomeHistory,
   clearHomeOverride,
   clearWorkOverride,
   loadAppSettings,
   loadCinemaHiddenLocations,
   loadExcludedAreas,
+  loadHomeHistory,
   loadHomeOverride,
   loadWorkOverride,
   readCookie,
@@ -19,6 +22,7 @@ import {
   saveAppSettings,
   saveCinemaHiddenLocations,
   saveExcludedAreas,
+  saveHomeHistory,
   saveHomeOverride,
   saveWorkOverride,
 } from '../settingsStorage';
@@ -145,5 +149,50 @@ describe('settingsStorage (cookie persistence & 10km+ default)', () => {
     saveCinemaHiddenLocations(hidden);
     expect(store.has(CINEMA_HIDDEN_LOCATIONS_KEY)).toBe(true);
     expect(loadCinemaHiddenLocations()).toEqual(hidden);
+  });
+
+  it('persists period-scoped home history and migrates legacy single home override', () => {
+    const { mockDoc, store } = createMockDocumentCookie();
+    // @ts-expect-error mock minimal document.cookie
+    globalThis.document = mockDoc;
+
+    // Legacy migration
+    saveHomeOverride({
+      lat: 35.6812,
+      lng: 139.7671,
+      areaLabel: '東京都 千代田区',
+      source: '手動設定',
+    });
+    const migrated = loadHomeHistory();
+    expect(migrated).toHaveLength(1);
+    expect(migrated[0].areaLabel).toBe('東京都 千代田区');
+    expect(migrated[0].startDate).toBeUndefined();
+
+    // Multi-period history
+    const history = [
+      {
+        id: 'home-tokyo',
+        lat: 35.6812,
+        lng: 139.7671,
+        areaLabel: '東京都 千代田区',
+        source: '手動設定',
+        endDate: '2024-03-31',
+      },
+      {
+        id: 'home-osaka',
+        lat: 34.7024,
+        lng: 135.4959,
+        areaLabel: '大阪府 大阪市北区',
+        source: '手動設定',
+        startDate: '2024-04-01',
+      },
+    ];
+    saveHomeHistory(history);
+    expect(store.has(HOME_HISTORY_KEY)).toBe(true);
+    expect(store.has(HOME_OVERRIDE_KEY)).toBe(false);
+    expect(loadHomeHistory()).toEqual(history);
+
+    clearHomeHistory();
+    expect(loadHomeHistory()).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 import type { OutingAreaFilter, PeriodFilter } from '../types/timeline';
 
-export type AppTab = 'summary' | 'outings' | 'animation' | 'image' | 'settings';
+export type AppTab = 'summary' | 'outings' | 'animation' | 'settings';
 
 export type CinemaSelection =
   | { kind: 'trip'; tripId: string }
@@ -15,7 +15,7 @@ export interface AppNavState {
   mapModalPref: string | null;
 }
 
-const VALID_TABS = new Set<AppTab>(['summary', 'outings', 'animation', 'image', 'settings']);
+const VALID_TABS = new Set<AppTab>(['summary', 'outings', 'animation', 'settings']);
 const VALID_PERIOD_MODES = new Set<PeriodFilter['mode']>(['all', 'year', 'month']);
 const VALID_AREA_KINDS = new Set<OutingAreaFilter['kind']>(['pref', 'muni', 'place']);
 
@@ -193,6 +193,6 @@ export function areVisibleNavStatesEqual(a: AppNavState, b: AppNavState): boolea
       a.overnightOnly === b.overnightOnly
     );
   }
-  // 'image'
+  // 'settings'
   return a.overnightOnly === b.overnightOnly;
 }

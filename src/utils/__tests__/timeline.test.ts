@@ -15,8 +15,10 @@ import {
   detectWorkBases,
   extractFrequentStayCandidates,
   getPrefectureSortIndex,
+  resolveHomeBaseForDate,
   tripHasOutingPlace,
 } from '../analytics';
+import { formatDateJP, formatDateRangeJP } from '../format';
 import {
   buildCinemaCameraPlan,
   latToMercatorY,
@@ -2202,6 +2204,92 @@ describe('outing map thresholds (10/30/50/100km) & trajectory animation', () => 
     const pinned = buildPinnedSpotsFromTrips(trips2025, home, 5);
     expect(pinned.length).toBeGreaterThan(0);
     expect(pinned.every((p) => p.stays.length > 0)).toBe(true);
+  });
+
+  it('evaluates outing distances against period-scoped home locations when the user moved mid-timeline', () => {
+    const tokyoHome = {
+      id: 'home-tokyo',
+      lat: 35.6812,
+      lng: 139.7671,
+      areaLabel: '東京都 千代田区',
+      source: '手動設定',
+      endDate: '2025-05-31',
+    };
+    const osakaHome = {
+      id: 'home-osaka',
+      lat: 34.7024,
+      lng: 135.4959,
+      areaLabel: '大阪府 大阪市北区',
+      source: '手動設定',
+      startDate: '2025-06-01',
+    };
+    const homeHistory = [tokyoHome, osakaHome];
+
+    expect(resolveHomeBaseForDate('2025-03-10', null, homeHistory)?.areaLabel).toBe('東京都 千代田区');
+    expect(resolveHomeBaseForDate('2025-07-10', null, homeHistory)?.areaLabel).toBe('大阪府 大阪市北区');
+
+    const parsed = parseTimelineFiles([
+      {
+        name: 'move_test.json',
+        data: {
+          semanticSegments: [
+            // March: living in Tokyo, staying near Tokyo -> NOT an outing
+            {
+              startTime: '2025-03-10T10:00:00+09:00',
+              endTime: '2025-03-10T13:00:00+09:00',
+              visit: {
+                topCandidate: {
+                  semanticType: 'UNKNOWN',
+                  placeLocation: { latLng: '35.6820°, 139.7680°' },
+                },
+              },
+            },
+            // March: living in Tokyo, visiting Osaka -> IS an outing
+            {
+              startTime: '2025-03-20T10:00:00+09:00',
+              endTime: '2025-03-20T16:00:00+09:00',
+              visit: {
+                topCandidate: {
+                  semanticType: 'UNKNOWN',
+                  placeLocation: { latLng: '34.7024°, 135.4959°' },
+                },
+              },
+            },
+            // July: moved to Osaka, staying near Osaka -> NOT an outing
+            {
+              startTime: '2025-07-10T10:00:00+09:00',
+              endTime: '2025-07-10T15:00:00+09:00',
+              visit: {
+                topCandidate: {
+                  semanticType: 'UNKNOWN',
+                  placeLocation: { latLng: '34.7030°, 135.4960°' },
+                },
+              },
+            },
+            // July: moved to Osaka, visiting Tokyo -> IS an outing
+            {
+              startTime: '2025-07-20T10:00:00+09:00',
+              endTime: '2025-07-20T16:00:00+09:00',
+              visit: {
+                topCandidate: {
+                  semanticType: 'UNKNOWN',
+                  placeLocation: { latLng: '35.6812°, 139.7671°' },
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+
+    const trips = detectAllTrips(parsed, null, 10, {}, [], [], { homeHistory });
+    expect(trips.map((t) => t.startDate)).toEqual(['2025-07-20', '2025-03-20']);
+  });
+
+  it('appends Japanese weekdays to formatted dates and date ranges', () => {
+    // 2025-01-01 is Wednesday (水), 2025-01-03 is Friday (金)
+    expect(formatDateJP('2025-01-01')).toBe('2025年1月1日(水)');
+    expect(formatDateRangeJP('2025-01-01', '2025-01-03')).toBe('2025年1月1日(水)〜3日(金)');
   });
 });
 

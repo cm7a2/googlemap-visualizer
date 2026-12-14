@@ -57,6 +57,17 @@ export function formatPercent(share: number): string {
   return `${Math.round(pct)}%`;
 }
 
+const WEEKDAY_JP = ['日', '月', '火', '水', '木', '金', '土'];
+
+/** Returns the Japanese weekday label (e.g. "土") for a calendar date (Y/M/D, timezone independent). */
+export function weekdayJP(y: number, m: number, d: number): string {
+  return WEEKDAY_JP[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+}
+
+function weekdayOfMs(ms: number): string {
+  return WEEKDAY_JP[new Date(ms).getDay()];
+}
+
 export function formatDateJP(ymd: string): string {
   const parts = ymd.split('-');
   if (parts.length !== 3) return ymd;
@@ -64,7 +75,7 @@ export function formatDateJP(ymd: string): string {
   const m = Number(parts[1]);
   const d = Number(parts[2]);
   if (!y || !m || !d) return ymd;
-  return `${y}年${m}月${d}日`;
+  return `${y}年${m}月${d}日(${weekdayJP(y, m, d)})`;
 }
 
 export function formatDateRangeJP(startYmd: string, endYmd: string): string {
@@ -72,13 +83,15 @@ export function formatDateRangeJP(startYmd: string, endYmd: string): string {
   const s = startYmd.split('-').map(Number);
   const e = endYmd.split('-').map(Number);
   if (s.length !== 3 || e.length !== 3) return `${startYmd} 〜 ${endYmd}`;
+  const sw = weekdayJP(s[0], s[1], s[2]);
+  const ew = weekdayJP(e[0], e[1], e[2]);
   if (s[0] === e[0] && s[1] === e[1]) {
-    return `${s[0]}年${s[1]}月${s[2]}日〜${e[2]}日`;
+    return `${s[0]}年${s[1]}月${s[2]}日(${sw})〜${e[2]}日(${ew})`;
   }
   if (s[0] === e[0]) {
-    return `${s[0]}年${s[1]}月${s[2]}日〜${e[1]}月${e[2]}日`;
+    return `${s[0]}年${s[1]}月${s[2]}日(${sw})〜${e[1]}月${e[2]}日(${ew})`;
   }
-  return `${s[0]}年${s[1]}月${s[2]}日〜${e[0]}年${e[1]}月${e[2]}日`;
+  return `${s[0]}年${s[1]}月${s[2]}日(${sw})〜${e[0]}年${e[1]}月${e[2]}日(${ew})`;
 }
 
 export function formatTimeHM(ms: number): string {
@@ -125,13 +138,15 @@ export function formatStayWindowJP(startMs: number, endMs: number): string {
   const ed = e.getDate();
   const sTime = formatTimeHM(startMs);
   const eTime = formatTimeHM(endMs);
+  const sw = weekdayOfMs(startMs);
+  const ew = weekdayOfMs(endMs);
 
   if (sy === ey && sm === em && sd === ed) {
-    return `${sy}年${sm}月${sd}日 ${sTime} 〜 ${eTime}`;
+    return `${sy}年${sm}月${sd}日(${sw}) ${sTime} 〜 ${eTime}`;
   }
   if (sy === ey) {
-    return `${sy}年${sm}月${sd}日 ${sTime} 〜 ${em}月${ed}日 ${eTime}`;
+    return `${sy}年${sm}月${sd}日(${sw}) ${sTime} 〜 ${em}月${ed}日(${ew}) ${eTime}`;
   }
-  return `${sy}年${sm}月${sd}日 ${sTime} 〜 ${ey}年${em}月${ed}日 ${eTime}`;
+  return `${sy}年${sm}月${sd}日(${sw}) ${sTime} 〜 ${ey}年${em}月${ed}日(${ew}) ${eTime}`;
 }
 

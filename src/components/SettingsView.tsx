@@ -21,11 +21,13 @@ import {
   type OutingThresholdKm,
 } from '../types/timeline';
 import type {
+  DatedHomeBase,
   FrequentStayCandidate,
   HomeBaseInfo,
   WorkBaseInfo,
 } from '../utils/analytics';
 import { CAMERA_ROTATION_PRESETS } from '../utils/cinemaCamera';
+import { formatDateJP } from '../utils/format';
 import {
   lookupMunicipality,
   searchMunicipalities,
@@ -56,11 +58,14 @@ interface SettingsViewProps {
   sourceFiles: string[];
   visitCount: number;
   activityCount: number;
-  // Home
+  // Home (supports multiple period-scoped homes for moves)
   activeHome: HomeBaseInfo | null;
   detectedHome: HomeBaseInfo | null;
+  homeHistory: DatedHomeBase[];
   isHomeCustomized: boolean;
-  onSaveHome: (next: SavedLocationOverride) => void;
+  onAddHomeEntry: (loc: SavedLocationOverride, startDate?: string, endDate?: string) => void;
+  onUpdateHomeEntryPeriod: (id: string, startDate?: string, endDate?: string) => void;
+  onRemoveHomeEntry: (id: string) => void;
   onResetHome: () => void;
   // Workplaces
   activeWorkBases: WorkBaseInfo[];
@@ -349,8 +354,11 @@ export function SettingsView({
   activityCount,
   activeHome,
   detectedHome,
+  homeHistory,
   isHomeCustomized,
-  onSaveHome,
+  onAddHomeEntry,
+  onUpdateHomeEntryPeriod,
+  onRemoveHomeEntry,
   onResetHome,
   activeWorkBases,
   detectedWorkBases,
@@ -387,6 +395,8 @@ export function SettingsView({
   onResetData,
 }: SettingsViewProps) {
   const [editingHome, setEditingHome] = useState(false);
+  const [newHomeStartDate, setNewHomeStartDate] = useState('');
+  const [newHomeEndDate, setNewHomeEndDate] = useState('');
   const [addingWork, setAddingWork] = useState(false);
   const [excludeQuery, setExcludeQuery] = useState('');
   const [addingCinemaHidden, setAddingCinemaHidden] = useState(false);
@@ -528,16 +538,16 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* 2. Home Location Settings */}
+      {/* 2. Home Location Settings (supports multiple period-scoped homes for moves) */}
       <section id="settings-home" className="surface-card" aria-label="自宅地点の設定">
         <div className="card-header">
           <div>
             <h2 className="card-title summary-card-heading">
               <Home size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
-              自宅の設定地点
+              自宅の設定地点（期間指定対応）
             </h2>
             <p className="card-subtitle">
-              おでかけ距離の算出基準や自宅周辺マスクの起点になります（Cookieに保存）
+              引っ越し等で自宅が変わった場合も期間ごとに登録できます。各日付のおでかけ距離判定と自宅周辺マスクに反映されます（Cookieに保存）
             </p>
           </div>
           <div className="settings-head-actions">
@@ -559,22 +569,123 @@ export function SettingsView({
               id="btn-edit-home"
               type="button"
               className="btn btn-primary btn-sm"
-              onClick={() => setEditingHome((v) => !v)}
+              onClick={() => {
+                setEditingHome((v) => !v);
+                setNewHomeStartDate('');
+                setNewHomeEndDate('');
+              }}
             >
-              <MapPin size={13} aria-hidden="true" />
-              {editingHome ? '閉じる' : '地点を変更'}
+              {isHomeCustomized ? (
+                <Plus size={13} aria-hidden="true" />
+              ) : (
+                <MapPin size={13} aria-hidden="true" />
+              )}
+              {editingHome ? '閉じる' : isHomeCustomized ? '自宅を追加' : '地点を変更・追加'}
             </button>
           </div>
         </div>
 
-        {activeHome ? (
+        {homeHistory.length > 0 ? (
+          <div className="location-card-list">
+            {[...homeHistory]
+              .sort((a, b) => (a.startDate || '').localeCompare(b.startDate || ''))
+              .map((entry) => {
+                const periodSummary =
+                  entry.startDate && entry.endDate
+                    ? `${formatDateJP(entry.startDate)} 〜 ${formatDateJP(entry.endDate)}`
+                    : entry.startDate
+                      ? `${formatDateJP(entry.startDate)} 〜 現在`
+                      : entry.endDate
+                        ? `〜 ${formatDateJP(entry.endDate)}`
+                        : '全期間（指定なし）';
+                return (
+                  <div key={entry.id} className="location-card-item home-period-card-item">
+                    <div className="location-card-main">
+                      <div className="location-card-title-row">
+                        <strong>{entry.areaLabel}</strong>
+                        <span className="location-badge manual">手動設定</span>
+                        <span className="home-period-pill tabular">{periodSummary}</span>
+                      </div>
+                      <div className="location-card-meta tabular">
+                        <span>
+                          緯度 {entry.lat.toFixed(5)} / 経度 {entry.lng.toFixed(5)}
+                        </span>
+                        <span>· {entry.source}</span>
+                      </div>
+                      <div className="home-period-editor">
+                        <label className="home-period-field">
+                          <span>開始日</span>
+                          <input
+                            type="date"
+                            className="home-date-input tabular"
+                            aria-label={`${entry.areaLabel}の開始日`}
+                            value={entry.startDate ?? ''}
+                            onChange={(e) =>
+                              onUpdateHomeEntryPeriod(
+                                entry.id,
+                                e.target.value || undefined,
+                                entry.endDate
+                              )
+                            }
+                          />
+                        </label>
+                        <span className="home-period-tilde" aria-hidden="true">
+                          〜
+                        </span>
+                        <label className="home-period-field">
+                          <span>終了日</span>
+                          <input
+                            type="date"
+                            className="home-date-input tabular"
+                            aria-label={`${entry.areaLabel}の終了日`}
+                            value={entry.endDate ?? ''}
+                            onChange={(e) =>
+                              onUpdateHomeEntryPeriod(
+                                entry.id,
+                                entry.startDate,
+                                e.target.value || undefined
+                              )
+                            }
+                          />
+                        </label>
+                        {(entry.startDate || entry.endDate) && (
+                          <button
+                            type="button"
+                            className="btn-link-subtle"
+                            onClick={() => onUpdateHomeEntryPeriod(entry.id, undefined, undefined)}
+                          >
+                            期間クリア
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-icon-subtle danger"
+                      aria-label={`${entry.areaLabel}を削除`}
+                      onClick={() => onRemoveHomeEntry(entry.id)}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })}
+            {detectedHome && (
+              <div className="location-card-sub" style={{ paddingLeft: 4 }}>
+                自動検出の候補: {detectedHome.areaLabel}（{detectedHome.lat.toFixed(4)},{' '}
+                {detectedHome.lng.toFixed(4)}）
+                {homeHistory.some((h) => h.startDate || h.endDate)
+                  ? ' ※指定期間外の日付には自動検出地点が使用されます'
+                  : ''}
+              </div>
+            )}
+          </div>
+        ) : activeHome ? (
           <div className="location-card-item">
             <div className="location-card-main">
               <div className="location-card-title-row">
                 <strong>{activeHome.areaLabel}</strong>
-                <span className={`location-badge ${isHomeCustomized ? 'manual' : 'auto'}`}>
-                  {isHomeCustomized ? '手動設定' : '自動検出'}
-                </span>
+                <span className="location-badge auto">自動検出</span>
               </div>
               <div className="location-card-meta tabular">
                 <span>
@@ -582,33 +693,65 @@ export function SettingsView({
                 </span>
                 <span>· {activeHome.source}</span>
               </div>
-              {isHomeCustomized && detectedHome && (
-                <div className="location-card-sub">
-                  自動検出の候補: {detectedHome.areaLabel}（{detectedHome.lat.toFixed(4)},{' '}
-                  {detectedHome.lng.toFixed(4)}）
-                </div>
-              )}
             </div>
           </div>
         ) : (
           <div className="summary-empty-note">
-            自宅地点が未検出です。「地点を変更」から手動で設定できます。
+            自宅地点が未検出です。「地点を変更・追加」から手動で設定できます。
           </div>
         )}
 
         {editingHome && (
-          <LocationPickerPanel
-            title="自宅地点を選択"
-            confirmLabel="この座標を自宅に設定"
-            initialLat={activeHome?.lat}
-            initialLng={activeHome?.lng}
-            frequentCandidates={frequentCandidates}
-            onSelect={(loc) => {
-              onSaveHome(loc);
-              setEditingHome(false);
-            }}
-            onCancel={() => setEditingHome(false)}
-          />
+          <div className="home-add-wrap">
+            <div className="home-add-period-box">
+              <div className="home-add-period-title">
+                適用期間（任意・空欄で制限なし）
+              </div>
+              <div className="home-period-editor">
+                <label className="home-period-field">
+                  <span>開始日</span>
+                  <input
+                    id="input-new-home-start"
+                    type="date"
+                    className="home-date-input tabular"
+                    value={newHomeStartDate}
+                    onChange={(e) => setNewHomeStartDate(e.target.value)}
+                  />
+                </label>
+                <span className="home-period-tilde" aria-hidden="true">
+                  〜
+                </span>
+                <label className="home-period-field">
+                  <span>終了日</span>
+                  <input
+                    id="input-new-home-end"
+                    type="date"
+                    className="home-date-input tabular"
+                    value={newHomeEndDate}
+                    onChange={(e) => setNewHomeEndDate(e.target.value)}
+                  />
+                </label>
+              </div>
+            </div>
+            <LocationPickerPanel
+              title="自宅地点を選択"
+              confirmLabel="この座標を自宅に追加"
+              initialLat={activeHome?.lat}
+              initialLng={activeHome?.lng}
+              frequentCandidates={frequentCandidates}
+              onSelect={(loc) => {
+                onAddHomeEntry(
+                  loc,
+                  newHomeStartDate.trim() || undefined,
+                  newHomeEndDate.trim() || undefined
+                );
+                setEditingHome(false);
+                setNewHomeStartDate('');
+                setNewHomeEndDate('');
+              }}
+              onCancel={() => setEditingHome(false)}
+            />
+          </div>
         )}
       </section>
 
@@ -744,7 +887,7 @@ export function SettingsView({
         <div className="settings-row-item">
           <div className="settings-row-text">
             <strong>自宅周辺5kmの経路・ピンを非表示</strong>
-            <span>軌跡アニメーション・動画書き出し・サマリ画像で自宅付近を自動でマスクします</span>
+            <span>軌跡アニメーション・動画書き出しで自宅付近を自動でマスクします</span>
           </div>
           <button
             id="settings-toggle-hide-home"

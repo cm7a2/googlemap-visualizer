@@ -5,9 +5,11 @@ import type {
   CinemaRotationMode,
 } from '../components/TrajectoryCinemaModal';
 import type { ExcludedAreaItem, SavedLocationOverride } from '../components/SettingsView';
+import type { DatedHomeBase } from './analytics';
 
 export const SETTINGS_COOKIE_KEY = 'odekake_settings_v1';
 export const HOME_OVERRIDE_KEY = 'odekake_home_override_v1';
+export const HOME_HISTORY_KEY = 'odekake_home_history_v1';
 export const WORK_OVERRIDE_KEY = 'odekake_work_override_v1';
 export const EXCLUDED_AREAS_KEY = 'odekake_excluded_areas_v1';
 
@@ -199,6 +201,67 @@ export function saveHomeOverride(next: SavedLocationOverride): void {
 }
 
 export function clearHomeOverride(): void {
+  removeStoredString(HOME_OVERRIDE_KEY);
+}
+
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidDatedHomeBase(item: unknown): item is DatedHomeBase {
+  if (!isValidLocationOverride(item)) return false;
+  const obj = item as unknown as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || obj.id.length === 0) return false;
+  if (obj.startDate !== undefined && (typeof obj.startDate !== 'string' || (obj.startDate !== '' && !YMD_RE.test(obj.startDate)))) {
+    return false;
+  }
+  if (obj.endDate !== undefined && (typeof obj.endDate !== 'string' || (obj.endDate !== '' && !YMD_RE.test(obj.endDate)))) {
+    return false;
+  }
+  return true;
+}
+
+export function loadHomeHistory(): DatedHomeBase[] {
+  try {
+    const raw = readStoredString(HOME_HISTORY_KEY);
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter(isValidDatedHomeBase)
+          .map((item) => ({
+            ...item,
+            ...(item.startDate?.trim() ? { startDate: item.startDate.trim() } : { startDate: undefined }),
+            ...(item.endDate?.trim() ? { endDate: item.endDate.trim() } : { endDate: undefined }),
+          }));
+      }
+    }
+  } catch {
+    // ignore malformed history
+  }
+  // Migrate legacy single home override if present
+  const legacy = loadHomeOverride();
+  if (legacy) {
+    return [
+      {
+        id: 'home-legacy',
+        ...legacy,
+      },
+    ];
+  }
+  return [];
+}
+
+export function saveHomeHistory(next: DatedHomeBase[]): void {
+  if (next.length === 0) {
+    clearHomeHistory();
+    return;
+  }
+  writeStoredString(HOME_HISTORY_KEY, JSON.stringify(next));
+  // Keep legacy key cleaned up so clear/edit behaves consistently
+  removeStoredString(HOME_OVERRIDE_KEY);
+}
+
+export function clearHomeHistory(): void {
+  removeStoredString(HOME_HISTORY_KEY);
   removeStoredString(HOME_OVERRIDE_KEY);
 }
 

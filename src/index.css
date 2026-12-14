@@ -440,8 +440,8 @@ a:focus-visible {
 }
 
 .period-controls .period-select {
-  min-width: 0;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
+  width: auto;
 }
 
 @media (max-width: 520px) {
@@ -462,8 +462,7 @@ a:focus-visible {
   }
 
   .period-controls .period-select {
-    padding: 0 16px 0 5px;
-    min-width: 58px;
+    padding: 0 20px 0 7px;
     font-size: 0.78rem;
   }
 
@@ -2990,7 +2989,7 @@ a:focus-visible {
   max-width: 860px;
   margin: 0 auto;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
   padding: 6px 8px;
 }
@@ -3501,6 +3500,27 @@ a:focus-visible {
   .kpi-grid-5 {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
+}
+
+.kpi-grid-4 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (min-width: 1024px) {
+  .kpi-grid-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.kpi-dual-values {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+
+.kpi-dual-values .kpi-value-row {
+  flex: 0 0 auto;
 }
 
 .summary-two-col {
@@ -5395,4 +5415,87 @@ a:focus-visible {
   background: linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(249, 115, 22, 0.13));
   border-color: rgba(245, 158, 11, 0.65);
   color: #9a3412;
+}
+
+/* =========================================================
+   Dated Home History Editor (Settings)
+   ========================================================= */
+.home-period-card-item {
+  align-items: flex-start;
+}
+
+.home-period-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.home-period-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 8px;
+}
+
+.home-period-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+}
+
+.home-date-input {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 0.78rem;
+}
+
+.home-period-tilde {
+  color: var(--ink-muted);
+  font-size: 0.8rem;
+}
+
+.btn-link-subtle {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 0.74rem;
+  cursor: pointer;
+  padding: 2px 4px;
+  text-decoration: underline;
+}
+
+.btn-link-subtle:hover {
+  color: var(--ink-primary);
+}
+
+.home-add-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.home-add-period-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+}
+
+.home-add-period-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
 }

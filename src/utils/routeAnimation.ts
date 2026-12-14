@@ -8,7 +8,12 @@ import {
   type TransportMode,
   type TripMunicipalitySummary,
 } from '../types/timeline';
-import type { HomeBaseInfo } from './analytics';
+import {
+  collectActiveHomeBases,
+  resolveHomeBaseForDate,
+  type DatedHomeBase,
+  type HomeBaseInfo,
+} from './analytics';
 import { formatDateRangeJP } from './format';
 import { haversineKm } from './geo';
 import { getMunicipalityBounds, lookupMunicipality } from './municipalityLookup';
@@ -1089,13 +1094,21 @@ function finalizeTrack(
   maskHomeRadiusKm = 0,
   stopMunicipalities?: TripMunicipalitySummary[],
   hiddenLocations: ReadonlyArray<HiddenCinemaTarget> = [],
-  tripTargetDistancesKm?: ReadonlyArray<number>
+  tripTargetDistancesKm?: ReadonlyArray<number>,
+  maskHomes?: ReadonlyArray<LatLng>
 ): AnimatedOutingTrack {
-  const maskActive = Boolean(homeBase && maskHomeRadiusKm > 0);
-  let workingLegs =
-    maskActive && homeBase
-      ? clipRawLegsOutsideRadius(rawLegs, homeBase, maskHomeRadiusKm)
-      : rawLegs;
+  const effectiveMaskHomes: ReadonlyArray<LatLng> =
+    maskHomes && maskHomes.length > 0 ? maskHomes : homeBase ? [homeBase] : [];
+  const maskActive = Boolean(effectiveMaskHomes.length > 0 && maskHomeRadiusKm > 0);
+  let workingLegs = rawLegs;
+  if (maskActive) {
+    for (const mh of effectiveMaskHomes) {
+      const clipped = clipRawLegsOutsideRadius(workingLegs, mh, maskHomeRadiusKm);
+      if (clipped.length > 0) {
+        workingLegs = clipped;
+      }
+    }
+  }
   if (workingLegs.length === 0) {
     workingLegs = rawLegs;
   }
@@ -1121,10 +1134,12 @@ function finalizeTrack(
   }
   const effectiveLegs = workingLegs.length > 0 ? workingLegs : rawLegs;
 
-  const homeMaskedMunis =
-    maskActive && homeBase
-      ? municipalities.filter((m) => haversineKm(homeBase, m.center) >= maskHomeRadiusKm - 0.05)
-      : municipalities;
+  const isOutsideAllHomes = (pt: LatLng) =>
+    effectiveMaskHomes.every((mh) => haversineKm(mh, pt) >= maskHomeRadiusKm - 0.05);
+
+  const homeMaskedMunis = maskActive
+    ? municipalities.filter((m) => isOutsideAllHomes(m.center))
+    : municipalities;
   const baseMunis = homeMaskedMunis.length > 0 ? homeMaskedMunis : municipalities;
   const finalMunis =
     hiddenLocations.length > 0
@@ -1133,10 +1148,9 @@ function finalizeTrack(
 
   const rawStopMunis =
     stopMunicipalities && stopMunicipalities.length > 0 ? stopMunicipalities : municipalities;
-  const homeMaskedStops =
-    maskActive && homeBase
-      ? rawStopMunis.filter((m) => haversineKm(homeBase, m.center) >= maskHomeRadiusKm - 0.05)
-      : rawStopMunis;
+  const homeMaskedStops = maskActive
+    ? rawStopMunis.filter((m) => isOutsideAllHomes(m.center))
+    : rawStopMunis;
   const baseStopMunis = homeMaskedStops.length > 0 ? homeMaskedStops : rawStopMunis;
   const finalStopMunis =
     hiddenLocations.length > 0
@@ -1439,13 +1453,16 @@ export function buildOutingRouteTrack(
   trip: DetectedTrip,
   homeBase: HomeBaseInfo | null,
   maskHomeRadiusKm = 0,
-  hiddenLocations: ReadonlyArray<HiddenCinemaTarget> = []
+  hiddenLocations: ReadonlyArray<HiddenCinemaTarget> = [],
+  homeHistory?: ReadonlyArray<DatedHomeBase>
 ): AnimatedOutingTrack {
-  const rawLegs = extractRawLegsForTrip(trip, homeBase).map((leg) => ({ ...leg, tripIndex: 0 }));
+  const tripHome = resolveHomeBaseForDate(trip.startDate, homeBase, homeHistory);
+  const rawLegs = extractRawLegsForTrip(trip, tripHome).map((leg) => ({ ...leg, tripIndex: 0 }));
   const stopTargets =
     trip.stopSpots && trip.stopSpots.length > 0
       ? trip.stopSpots
       : trip.stopMunicipalities ?? trip.municipalities;
+  const maskHomes = collectActiveHomeBases(tripHome, homeHistory);
   return finalizeTrack(
     trip.id,
     trip.title,
@@ -1454,11 +1471,12 @@ export function buildOutingRouteTrack(
     1,
     rawLegs,
     trip.municipalities,
-    homeBase,
+    tripHome,
     maskHomeRadiusKm,
     stopTargets,
     hiddenLocations,
-    [trip.totalMoveDistanceKm]
+    [trip.totalMoveDistanceKm],
+    maskHomes
   );
 }
 
@@ -1470,7 +1488,8 @@ export function buildPeriodOutingTrack(
   homeBase: HomeBaseInfo | null,
   periodTitle: string,
   maskHomeRadiusKm = 0,
-  hiddenLocations: ReadonlyArray<HiddenCinemaTarget> = []
+  hiddenLocations: ReadonlyArray<HiddenCinemaTarget> = [],
+  homeHistory?: ReadonlyArray<DatedHomeBase>
 ): AnimatedOutingTrack | null {
   if (trips.length === 0) return null;
 
@@ -1556,7 +1575,8 @@ export function buildPeriodOutingTrack(
   for (let tIdx = 0; tIdx < chronological.length; tIdx++) {
     const trip = chronological[tIdx];
     tripTargetDistancesKm.push(trip.totalMoveDistanceKm);
-    const tripLegs = extractRawLegsForTrip(trip, homeBase, chronological.length >= 3);
+    const tripHome = resolveHomeBaseForDate(trip.startDate, homeBase, homeHistory);
+    const tripLegs = extractRawLegsForTrip(trip, tripHome, chronological.length >= 3);
     for (const leg of tripLegs) {
       allRawLegs.push({ ...leg, tripIndex: tIdx });
     }
@@ -1612,6 +1632,7 @@ export function buildPeriodOutingTrack(
     finalPeriodStops = stopMunicipalities;
   }
 
+  const maskHomes = collectActiveHomeBases(homeBase, homeHistory);
   return finalizeTrack(
     `period-${periodTitle}-${first.startDate}-${last.endDate}-${chronological.length}`,
     periodTitle,
@@ -1624,7 +1645,8 @@ export function buildPeriodOutingTrack(
     maskHomeRadiusKm,
     finalPeriodStops,
     hiddenLocations,
-    tripTargetDistancesKm
+    tripTargetDistancesKm,
+    maskHomes
   );
 }
 
@@ -1651,10 +1673,12 @@ export interface PinnedSpotItem {
 export function buildPinnedSpotsFromTrips(
   trips: ReadonlyArray<DetectedTrip>,
   homeBase: HomeBaseInfo | null,
-  maskHomeRadiusKm = 0
+  maskHomeRadiusKm = 0,
+  homeHistory?: ReadonlyArray<DatedHomeBase>
 ): PinnedSpotItem[] {
   if (trips.length === 0) return [];
 
+  const maskHomes = collectActiveHomeBases(homeBase, homeHistory);
   const merged: Array<
     TripMunicipalitySummary & { latSum: number; lngSum: number; wSum: number }
   > = [];
@@ -1666,7 +1690,10 @@ export function buildPinnedSpotsFromTrips(
         : trip.stopMunicipalities ?? trip.municipalities;
 
     for (const spot of spots) {
-      if (homeBase && maskHomeRadiusKm > 0 && haversineKm(homeBase, spot.center) < maskHomeRadiusKm - 0.05) {
+      if (
+        maskHomeRadiusKm > 0 &&
+        maskHomes.some((mh) => haversineKm(mh, spot.center) < maskHomeRadiusKm - 0.05)
+      ) {
         continue;
       }
       const muniCode = spot.municipalityCode ?? spot.code;

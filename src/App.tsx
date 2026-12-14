@@ -2,7 +2,6 @@ import {
   BarChart3,
   Compass,
   FolderOpen,
-  Image as ImageIcon,
   Map as MapIcon,
   MapPin,
   Route,
@@ -16,7 +15,6 @@ import { PeriodFilterBar } from './components/PeriodFilterBar';
 import { PinnedSpotsMapView } from './components/PinnedSpotsMapView';
 import { SettingsView, type SavedLocationOverride } from './components/SettingsView';
 import { SummaryDashboard } from './components/SummaryDashboard';
-import { SummaryImageCard } from './components/SummaryImageCard';
 import {
   TrajectoryCinemaModal,
   type CinemaOutingNav,
@@ -42,7 +40,9 @@ import {
   detectHomeBase,
   detectWorkBases,
   extractFrequentStayCandidates,
+  resolveHomeBaseForPeriod,
   tripHasOutingPlace,
+  type DatedHomeBase,
 } from './utils/analytics';
 import {
   loadGooglePlacesApiKey,
@@ -68,19 +68,18 @@ import {
   type AnimatedOutingTrack,
 } from './utils/routeAnimation';
 import { buildSampleTimelineJson } from './utils/sampleData';
-import type { SummaryPosterInput } from './utils/summaryImageRenderer';
 import {
-  clearHomeOverride,
+  clearHomeHistory,
   clearWorkOverride,
   loadAppSettings,
   loadCinemaHiddenLocations,
   loadExcludedAreas,
-  loadHomeOverride,
+  loadHomeHistory,
   loadWorkOverride,
   saveAppSettings,
   saveCinemaHiddenLocations,
   saveExcludedAreas,
-  saveHomeOverride,
+  saveHomeHistory,
   saveWorkOverride,
   type CinemaHiddenLocation,
 } from './utils/settingsStorage';
@@ -117,9 +116,7 @@ export default function App() {
   const [cinemaHiddenLocations, setCinemaHiddenLocations] = useState<CinemaHiddenLocation[]>(() =>
     loadCinemaHiddenLocations()
   );
-  const [homeOverride, setHomeOverride] = useState<SavedLocationOverride | null>(() =>
-    loadHomeOverride()
-  );
+  const [homeHistory, setHomeHistory] = useState<DatedHomeBase[]>(() => loadHomeHistory());
   const [workOverride, setWorkOverride] = useState<SavedLocationOverride[] | null>(() =>
     loadWorkOverride()
   );
@@ -358,17 +355,20 @@ export default function App() {
     applyParsedData(parsed);
   }, [applyParsedData]);
 
-  // Global home base, auto-detected workplace(s), and optional manual overrides from Settings
+  // Global home base, period-scoped home history, auto-detected workplace(s), and overrides
   const detectedHomeBase = useMemo(
     () => (timelineData ? detectHomeBase(timelineData) : null),
     [timelineData]
   );
 
-  const homeBase = homeOverride ?? detectedHomeBase;
+  const homeBase = useMemo(
+    () => resolveHomeBaseForPeriod(period, detectedHomeBase, homeHistory),
+    [period, detectedHomeBase, homeHistory]
+  );
 
   const detectedWorkBases = useMemo(
-    () => (timelineData ? detectWorkBases(timelineData, homeBase) : []),
-    [timelineData, homeBase]
+    () => (timelineData ? detectWorkBases(timelineData, detectedHomeBase, homeHistory) : []),
+    [timelineData, detectedHomeBase, homeHistory]
   );
 
   const workBases = workOverride ?? detectedWorkBases;
@@ -378,15 +378,56 @@ export default function App() {
     [timelineData]
   );
 
-  const handleSaveHome = useCallback((next: SavedLocationOverride) => {
-    setHomeOverride(next);
-    saveHomeOverride(next);
+  const handleAddHomeEntry = useCallback(
+    (loc: SavedLocationOverride, startDate?: string, endDate?: string) => {
+      const entry: DatedHomeBase = {
+        id: `home-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        ...loc,
+        ...(startDate ? { startDate } : {}),
+        ...(endDate ? { endDate } : {}),
+      };
+      setHomeHistory((prev) => {
+        const next = [...prev, entry];
+        saveHomeHistory(next);
+        return next;
+      });
+      setCinemaSelection({ kind: 'period' });
+    },
+    []
+  );
+
+  const handleUpdateHomeEntryPeriod = useCallback(
+    (id: string, startDate?: string, endDate?: string) => {
+      setHomeHistory((prev) => {
+        const next = prev.map((item) =>
+          item.id === id
+            ? {
+                ...item,
+                startDate: startDate || undefined,
+                endDate: endDate || undefined,
+              }
+            : item
+        );
+        saveHomeHistory(next);
+        return next;
+      });
+      setCinemaSelection({ kind: 'period' });
+    },
+    []
+  );
+
+  const handleRemoveHomeEntry = useCallback((id: string) => {
+    setHomeHistory((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      saveHomeHistory(next);
+      return next;
+    });
     setCinemaSelection({ kind: 'period' });
   }, []);
 
   const handleResetHome = useCallback(() => {
-    setHomeOverride(null);
-    clearHomeOverride();
+    setHomeHistory([]);
+    clearHomeHistory();
     setCinemaSelection({ kind: 'period' });
   }, []);
 
@@ -524,23 +565,39 @@ export default function App() {
       timelineData
         ? detectAllTrips(
             timelineData,
-            homeBase,
+            detectedHomeBase,
             thresholdKm,
             customNames,
             excludeWorkplaces ? workBases : [],
             excludedMuniCodes,
-            { includeWorkVisits: !excludeWorkplaces }
+            { includeWorkVisits: !excludeWorkplaces, homeHistory }
           )
         : [],
-    [timelineData, homeBase, thresholdKm, customNames, excludeWorkplaces, workBases, excludedMuniCodes]
+    [
+      timelineData,
+      detectedHomeBase,
+      homeHistory,
+      thresholdKm,
+      customNames,
+      excludeWorkplaces,
+      workBases,
+      excludedMuniCodes,
+    ]
   );
 
   const analytics = useMemo(
     () =>
       timelineData
-        ? computeTimelineAnalytics(timelineData, period, homeBase, allTrips, customNames)
+        ? computeTimelineAnalytics(
+            timelineData,
+            period,
+            detectedHomeBase,
+            allTrips,
+            customNames,
+            homeHistory
+          )
         : null,
-    [timelineData, period, homeBase, allTrips, customNames]
+    [timelineData, period, detectedHomeBase, homeHistory, allTrips, customNames]
   );
 
   const periodTrips = useMemo(() => analytics?.trips ?? [], [analytics]);
@@ -610,8 +667,8 @@ export default function App() {
   // All stayed spots for the label-free Pinned Map mode
   const pinnedSpots = useMemo(() => {
     if (activeTab !== 'animation') return [];
-    return buildPinnedSpotsFromTrips(filteredTrips, homeBase, maskHomeRadiusKm);
-  }, [activeTab, filteredTrips, homeBase, maskHomeRadiusKm]);
+    return buildPinnedSpotsFromTrips(filteredTrips, detectedHomeBase, maskHomeRadiusKm, homeHistory);
+  }, [activeTab, filteredTrips, detectedHomeBase, maskHomeRadiusKm, homeHistory]);
 
   // Active cinema track for the Map tab Trajectory Animation mode (individual outing OR full period)
   const activeCinemaTrack: AnimatedOutingTrack | null = useMemo(() => {
@@ -619,24 +676,32 @@ export default function App() {
     if (cinemaSelection.kind === 'trip') {
       const trip = filteredTrips.find((t) => t.id === cinemaSelection.tripId);
       if (trip) {
-        return buildOutingRouteTrack(trip, homeBase, maskHomeRadiusKm, cinemaHiddenLocations);
+        return buildOutingRouteTrack(
+          trip,
+          detectedHomeBase,
+          maskHomeRadiusKm,
+          cinemaHiddenLocations,
+          homeHistory
+        );
       }
     }
     return buildPeriodOutingTrack(
       filteredTrips,
-      homeBase,
+      detectedHomeBase,
       periodTitle,
       maskHomeRadiusKm,
-      cinemaHiddenLocations
+      cinemaHiddenLocations,
+      homeHistory
     );
   }, [
     activeTab,
     cinemaSelection,
     filteredTrips,
-    homeBase,
+    detectedHomeBase,
     periodTitle,
     maskHomeRadiusKm,
     cinemaHiddenLocations,
+    homeHistory,
   ]);
 
   // Chronological Left (昔) / Right (最近) button navigation for individual outings, years, and months
@@ -782,35 +847,6 @@ export default function App() {
       ),
     [scopedTrips, outingAreas.prefectures]
   );
-
-  const summaryPosterInput: SummaryPosterInput | null = useMemo(() => {
-    if (!analytics) return null;
-    return {
-      period,
-      trips: scopedTrips,
-      prefectures: outingAreas.prefectures,
-      overseasCountries: outingAreas.overseasCountries,
-      municipalities: outingAreas.municipalities,
-      totalPeriodDistanceKm: summaryTotalDistanceKm,
-      timeSeries: outingTimeSeries,
-      transportStats: analytics.transportStats,
-      homeBase,
-      hideHomeVicinity,
-      overnightOnly,
-      thresholdKm,
-    };
-  }, [
-    analytics,
-    period,
-    scopedTrips,
-    outingAreas,
-    summaryTotalDistanceKm,
-    outingTimeSeries,
-    homeBase,
-    hideHomeVicinity,
-    overnightOnly,
-    thresholdKm,
-  ]);
 
   const handleSelectTrip = useCallback((trip: DetectedTrip) => {
     setMapModalPref(null);
@@ -1073,12 +1109,6 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'image' && (
-            <div className="section-stack" role="tabpanel" aria-label="サマリ画像">
-              {summaryPosterInput && <SummaryImageCard input={summaryPosterInput} />}
-            </div>
-          )}
-
           {activeTab === 'settings' && (
             <SettingsView
               sourceFiles={timelineData.sourceFiles}
@@ -1086,8 +1116,11 @@ export default function App() {
               activityCount={timelineData.activities.length}
               activeHome={homeBase}
               detectedHome={detectedHomeBase}
-              isHomeCustomized={homeOverride !== null}
-              onSaveHome={handleSaveHome}
+              homeHistory={homeHistory}
+              isHomeCustomized={homeHistory.length > 0}
+              onAddHomeEntry={handleAddHomeEntry}
+              onUpdateHomeEntryPeriod={handleUpdateHomeEntryPeriod}
+              onRemoveHomeEntry={handleRemoveHomeEntry}
               onResetHome={handleResetHome}
               activeWorkBases={workBases}
               detectedWorkBases={detectedWorkBases}
@@ -1174,18 +1207,6 @@ export default function App() {
             >
               <MapIcon size={18} aria-hidden="true" />
               <span>マップ</span>
-            </button>
-
-            <button
-              id="tab-image"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'image'}
-              className={`app-bottom-tab-btn ${activeTab === 'image' ? 'active' : ''}`}
-              onClick={() => setActiveTab('image')}
-            >
-              <ImageIcon size={18} aria-hidden="true" />
-              <span>画像</span>
             </button>
 
             <button

@@ -28,7 +28,7 @@ import type {
   OutingPrefectureSummary,
   SummaryInsights,
 } from '../utils/analytics';
-import { formatDistanceKm, formatDurationMin } from '../utils/format';
+import { formatDistanceKm, formatDurationMin, weekdayJP } from '../utils/format';
 import { PrefectureMapModal } from './PrefectureMapModal';
 import { TimeSeriesChart } from './TimeSeriesChart';
 
@@ -61,8 +61,9 @@ function formatShortDate(ymd: string, periodMode: PeriodFilter['mode']): string 
   const y = Number(parts[0]);
   const m = Number(parts[1]);
   const dd = String(Number(parts[2])).padStart(2, '0');
-  if (periodMode === 'all') return `${y}年${m}月${dd}日`;
-  return `${m}月${dd}日`;
+  const wd = weekdayJP(y, m, Number(parts[2]));
+  if (periodMode === 'all') return `${y}年${m}月${dd}日(${wd})`;
+  return `${m}月${dd}日(${wd})`;
 }
 
 function formatAvgOneDecimal(value: number): string {
@@ -231,10 +232,16 @@ export function SummaryDashboard({
   const overnightPct =
     scopedTrips.length > 0 ? Math.round((insights.overnightCount / scopedTrips.length) * 100) : 0;
 
+  // 制覇状況は全期間のみ。年・月単位はその期間に訪れたエリアだけを表示する
+  const isCoverageView = period.mode === 'all';
+  const visitedRegions = insights.regions.filter((reg) => reg.visitedCount > 0);
   const displayedPrefCoverage = insights.prefectureMuniProgress
-    .filter((item) => prefCoverageAll || item.visitedCount > 0)
+    .filter((item) => (isCoverageView && prefCoverageAll) || item.visitedCount > 0)
     .slice()
     .sort((a, b) => {
+      if (!isCoverageView) {
+        return b.visitedCount - a.visitedCount;
+      }
       if (prefCoverageSort === 'rate') {
         return b.coveragePct - a.coveragePct || b.visitedCount - a.visitedCount;
       }
@@ -269,7 +276,7 @@ export function SummaryDashboard({
   return (
     <div className="section-stack" role="tabpanel" aria-label="サマリ">
       {/* 1. 5 Equal-Status Top KPI Cards (with consolidated highlights & multiline breakdown) */}
-      <section className="kpi-grid kpi-grid-5" aria-label="おでかけサマリー">
+      <section className="kpi-grid kpi-grid-4" aria-label="おでかけサマリー">
         {/* Card 1: 移動距離 (+ 最遠のおでかけ / 1回最長移動距離 / 1回平均) */}
         <div className="kpi-card">
           <span className="kpi-label">移動距離</span>
@@ -396,49 +403,44 @@ export function SummaryDashboard({
           </div>
         </div>
 
-        {/* Card 4: 訪れた都道府県 (年・月単位は制覇率不要、初訪問をハイライト) */}
-        <div className="kpi-card">
-          <span className="kpi-label">訪れた都道府県</span>
-          <div className="kpi-value-row">
-            <span className="kpi-value tabular">{prefectures.length}</span>
-            <span className="kpi-unit">/ 47</span>
+        {/* Card 4: 訪れた場所（都道府県 + 市区町村を1枚に集約。制覇率は全期間のみ） */}
+        <div className="kpi-card kpi-card-places" id="kpi-visited-places">
+          <span className="kpi-label">訪れた場所</span>
+          <div className="kpi-dual-values">
+            <div className="kpi-value-row">
+              <span className="kpi-value tabular">{prefectures.length}</span>
+              <span className="kpi-unit">
+                {period.mode === 'all' ? '/ 47 都道府県' : '都道府県'}
+              </span>
+            </div>
+            <div className="kpi-value-row">
+              <span className="kpi-value tabular">
+                {insights.visitedDomesticMunicipalityCount.toLocaleString('ja-JP')}
+              </span>
+              <span className="kpi-unit tabular">
+                {period.mode === 'all'
+                  ? `/ ${insights.totalDomesticMunicipalities.toLocaleString('ja-JP')} 市区町村`
+                  : '市区町村'}
+              </span>
+            </div>
           </div>
           <div className="kpi-note-lines tabular">
             {period.mode === 'all' ? (
-              <span className="kpi-note-line">全国制覇率 {coveragePct}%</span>
-            ) : firstTimeVisits.firstTimePrefectureCount > 0 ? (
+              <span className="kpi-note-line">
+                制覇率 {coveragePct}% / {muniCoveragePctStr}%
+              </span>
+            ) : firstTimeVisits.firstTimePrefectureCount > 0 ||
+              firstTimeVisits.firstTimeMunicipalityCount > 0 ? (
               <span className="kpi-first-highlight">
                 <Sparkles size={12} aria-hidden="true" />
-                初訪問 +{firstTimeVisits.firstTimePrefectureCount}都道府県
+                初訪問 +{firstTimeVisits.firstTimePrefectureCount}都道府県 / +
+                {firstTimeVisits.firstTimeMunicipalityCount}市区町村
               </span>
             ) : (
               <span className="kpi-note-line">初訪問 0</span>
             )}
             {overseasCountries.length > 0 && (
               <span className="kpi-note-line">海外 {overseasCountries.length}ヶ国</span>
-            )}
-          </div>
-        </div>
-
-        {/* Card 5: 訪れた市区町村 (年・月単位は制覇率不要、初訪問をハイライト) */}
-        <div className="kpi-card">
-          <span className="kpi-label">訪れた市区町村</span>
-          <div className="kpi-value-row">
-            <span className="kpi-value tabular">{insights.visitedDomesticMunicipalityCount}</span>
-            <span className="kpi-unit tabular">
-              / {insights.totalDomesticMunicipalities.toLocaleString('ja-JP')}
-            </span>
-          </div>
-          <div className="kpi-note-lines tabular">
-            {period.mode === 'all' ? (
-              <span className="kpi-note-line">全国制覇率 {muniCoveragePctStr}%</span>
-            ) : firstTimeVisits.firstTimeMunicipalityCount > 0 ? (
-              <span className="kpi-first-highlight">
-                <Sparkles size={12} aria-hidden="true" />
-                初訪問 +{firstTimeVisits.firstTimeMunicipalityCount}市区町村
-              </span>
-            ) : (
-              <span className="kpi-note-line">初訪問 0</span>
             )}
           </div>
         </div>
@@ -933,16 +935,18 @@ export function SummaryDashboard({
       <section
         id="card-regional-coverage"
         className="surface-card"
-        aria-label="地方別・都道府県別の制覇状況"
+        aria-label={isCoverageView ? '地方別・都道府県別の制覇状況' : `${periodNoun}に訪れたエリア`}
       >
         <div className="card-header">
           <div>
             <h2 className="card-title summary-card-heading">
               <MapPin size={16} style={{ color: 'var(--accent)' }} aria-hidden="true" />
-              エリア別 制覇状況
+              {isCoverageView ? 'エリア別 制覇状況' : `${periodNoun}に訪れたエリア`}
             </h2>
             <p className="card-subtitle tabular">
-              {coverageScope === 'region'
+              {!isCoverageView
+                ? `${prefectures.length}都道府県・${insights.visitedDomesticMunicipalityCount.toLocaleString('ja-JP')}市区町村を訪問（タップで地図を表示）`
+                : coverageScope === 'region'
                 ? coverageMode === 'pref'
                   ? `国内47都道府県のうち ${prefectures.length}都道府県を訪問（${coveragePct}%）`
                   : `全国${insights.totalDomesticMunicipalities.toLocaleString('ja-JP')}市区町村のうち ${insights.visitedDomesticMunicipalityCount.toLocaleString('ja-JP')}市区町村を訪問（${muniCoveragePctStr}%）`
@@ -975,7 +979,7 @@ export function SummaryDashboard({
               </button>
             </div>
 
-            {coverageScope === 'region' ? (
+            {!isCoverageView ? null : coverageScope === 'region' ? (
               <div className="segmented" role="tablist" aria-label="制覇率の集計単位">
                 <button
                   id="coverage-mode-pref"
@@ -1055,7 +1059,43 @@ export function SummaryDashboard({
           </div>
         </div>
 
-        {coverageScope === 'region' ? (
+        {!isCoverageView && coverageScope === 'region' ? (
+          visitedRegions.length === 0 ? (
+            <div className="summary-empty-note">この期間に訪れた国内の都道府県はありません。</div>
+          ) : (
+            <div className="region-progress-list region-progress-grid">
+              {visitedRegions.map((reg) => (
+                <div key={reg.id} className="region-progress-row region-visited-row">
+                  <div className="region-progress-head">
+                    <span className="region-name">{reg.label}</span>
+                    <span className="region-fraction tabular">
+                      <strong>{reg.visitedCount}</strong>都道府県 ·{' '}
+                      <strong>{reg.visitedMunicipalityCount.toLocaleString('ja-JP')}</strong>
+                      市区町村
+                    </span>
+                  </div>
+                  <div className="region-visited-chips">
+                    {reg.visitedPrefectures.map((prefName) => {
+                      const isFirst = firstPrefMap.get(prefName)?.isFirstVisit === true;
+                      return (
+                        <button
+                          key={prefName}
+                          type="button"
+                          className={`region-pref-chip ${isFirst ? 'is-first' : ''}`}
+                          title={`${prefName}の訪問済み市区町村マップを開く`}
+                          onClick={() => setMapModalPref(prefName)}
+                        >
+                          {isFirst && <span className="first-badge">初</span>}
+                          <span>{prefName}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+        ) : coverageScope === 'region' ? (
           <div className="region-progress-list region-progress-grid">
             {insights.regions.map((reg) => {
               const visited =
@@ -1132,21 +1172,29 @@ export function SummaryDashboard({
                       {item.prefecture}
                     </span>
                     <span className="pref-coverage-row-head-right">
-                      <span className="region-fraction tabular">
-                        <strong>{item.visitedCount}</strong> / {item.totalCount}
-                        <span className="region-pct"> ({pctText})</span>
-                      </span>
+                      {isCoverageView ? (
+                        <span className="region-fraction tabular">
+                          <strong>{item.visitedCount}</strong> / {item.totalCount}
+                          <span className="region-pct"> ({pctText})</span>
+                        </span>
+                      ) : (
+                        <span className="region-fraction tabular">
+                          <strong>{item.visitedCount}</strong>市区町村
+                        </span>
+                      )}
                       <span className="pref-coverage-map-hint" aria-hidden="true">
                         <MapIcon size={13} />
                       </span>
                     </span>
                   </div>
-                  <div className="region-bar-track">
-                    <div
-                      className={`region-bar-fill ${isComplete ? 'complete' : ''}`}
-                      style={{ width: `${barPct}%` }}
-                    />
-                  </div>
+                  {isCoverageView && (
+                    <div className="region-bar-track">
+                      <div
+                        className={`region-bar-fill ${isComplete ? 'complete' : ''}`}
+                        style={{ width: `${barPct}%` }}
+                      />
+                    </div>
+                  )}
                 </button>
               );
             })}

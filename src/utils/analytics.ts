@@ -32,6 +32,110 @@ export interface HomeBaseInfo extends LatLng {
   source: string;
 }
 
+export interface DatedHomeBase extends HomeBaseInfo {
+  id: string;
+  /** Inclusive start date (YYYY-MM-DD). Undefined/empty means from the beginning. */
+  startDate?: string;
+  /** Inclusive end date (YYYY-MM-DD). Undefined/empty means through the present/future. */
+  endDate?: string;
+}
+
+/**
+ * Resolves the active home base for a specific calendar date (`YYYY-MM-DD`),
+ * supporting multiple period-scoped homes when the user moved over time.
+ */
+export function resolveHomeBaseForDate(
+  localDate: string,
+  fallbackHome: HomeBaseInfo | null,
+  homeHistory?: ReadonlyArray<DatedHomeBase>
+): HomeBaseInfo | null {
+  if (!homeHistory || homeHistory.length === 0) {
+    return fallbackHome;
+  }
+
+  let best: DatedHomeBase | null = null;
+  let bestSpecificity = -1;
+  let bestStart = '';
+
+  for (const entry of homeHistory) {
+    const start = entry.startDate?.trim() || '';
+    const end = entry.endDate?.trim() || '';
+    if (start && localDate < start) continue;
+    if (end && localDate > end) continue;
+
+    // Prefer bounded ranges over unbounded fallbacks, and newer startDate when overlapping
+    const specificity = (start ? 1 : 0) + (end ? 1 : 0);
+    if (
+      !best ||
+      specificity > bestSpecificity ||
+      (specificity === bestSpecificity && start > bestStart)
+    ) {
+      best = entry;
+      bestSpecificity = specificity;
+      bestStart = start;
+    }
+  }
+
+  if (best) return best;
+  if (fallbackHome) return fallbackHome;
+  // If no fallback exists, pick the entry whose period is closest to localDate
+  const sorted = [...homeHistory].sort((a, b) =>
+    (a.startDate || '').localeCompare(b.startDate || '')
+  );
+  return sorted[0] ?? null;
+}
+
+/**
+ * Resolves a single representative home base for the active period filter (e.g. for display or defaults).
+ */
+export function resolveHomeBaseForPeriod(
+  period: PeriodFilter,
+  fallbackHome: HomeBaseInfo | null,
+  homeHistory?: ReadonlyArray<DatedHomeBase>
+): HomeBaseInfo | null {
+  if (!homeHistory || homeHistory.length === 0) {
+    return fallbackHome;
+  }
+  if (period.mode === 'month') {
+    const midDate = `${period.year}-${String(period.month).padStart(2, '0')}-15`;
+    return resolveHomeBaseForDate(midDate, fallbackHome, homeHistory);
+  }
+  if (period.mode === 'year') {
+    const midDate = `${period.year}-07-01`;
+    return resolveHomeBaseForDate(midDate, fallbackHome, homeHistory);
+  }
+  // Full period: prefer the latest-starting home (current residence)
+  const sorted = [...homeHistory].sort((a, b) => {
+    const aOpen = !a.endDate ? 1 : 0;
+    const bOpen = !b.endDate ? 1 : 0;
+    if (aOpen !== bOpen) return bOpen - aOpen;
+    return (b.startDate || '').localeCompare(a.startDate || '');
+  });
+  return sorted[0] ?? fallbackHome;
+}
+
+/**
+ * Collects all distinct home base coordinates (manual history + fallback) for privacy masking & work exclusion.
+ */
+export function collectActiveHomeBases(
+  fallbackHome: HomeBaseInfo | null,
+  homeHistory?: ReadonlyArray<DatedHomeBase>
+): HomeBaseInfo[] {
+  const list: HomeBaseInfo[] = [];
+  const pushUnique = (h: HomeBaseInfo | null | undefined) => {
+    if (!h) return;
+    if (!list.some((x) => haversineKm(x, h) < 0.1)) {
+      list.push(h);
+    }
+  };
+  if (homeHistory && homeHistory.length > 0) {
+    for (const h of homeHistory) pushUnique(h);
+  } else {
+    pushUnique(fallbackHome);
+  }
+  return list;
+}
+
 function createEmptyModeMap(): Record<TransportMode, number> {
   return {
     walk: 0,
@@ -117,12 +221,14 @@ function getLocalDayOfWeek(ymd: string): number {
  */
 export function detectWorkBases(
   data: ParsedTimelineData,
-  homeBase: HomeBaseInfo | null
+  homeBase: HomeBaseInfo | null,
+  homeHistory?: ReadonlyArray<DatedHomeBase>
 ): WorkBaseInfo[] {
   const results: WorkBaseInfo[] = [];
   const byMuniCode = new Map<string, WorkBaseInfo>();
 
-  const isNearHome = (pt: LatLng) => homeBase !== null && haversineKm(homeBase, pt) < 0.8;
+  const activeHomes = collectActiveHomeBases(homeBase, homeHistory);
+  const isNearHome = (pt: LatLng) => activeHomes.some((h) => haversineKm(h, pt) < 0.8);
 
   const pushWork = (lat: number, lng: number, source: string) => {
     const pt = { lat, lng };
@@ -332,7 +438,8 @@ function formatShortPrefecture(pref: string): string {
  */
 export function aggregateMunicipalities(
   visits: VisitRecord[],
-  homeBase: HomeBaseInfo | null
+  homeBase: HomeBaseInfo | null,
+  homeHistory?: ReadonlyArray<DatedHomeBase>
 ): MunicipalityStat[] {
   interface MutableMuni {
     code: string;
@@ -416,6 +523,7 @@ export function aggregateMunicipalities(
       lat: m.latWeightedSum / Math.max(m.weightSum, 1),
       lng: m.lngWeightedSum / Math.max(m.weightSum, 1),
     };
+    const refHome = resolveHomeBaseForDate(m.lastVisitDate, homeBase, homeHistory);
     result.push({
       code: m.code,
       prefecture: m.prefecture,
@@ -434,7 +542,7 @@ export function aggregateMunicipalities(
       firstVisitDate: m.firstVisitDate,
       lastVisitDate: m.lastVisitDate,
       center,
-      distanceFromHomeKm: homeBase ? haversineKm(homeBase, center) : null,
+      distanceFromHomeKm: refHome ? haversineKm(refHome, center) : null,
     });
   }
 
@@ -535,7 +643,8 @@ export function aggregatePrefectures(
 export function aggregatePlaces(
   visits: VisitRecord[],
   homeBase: HomeBaseInfo | null,
-  customNames: Record<string, string>
+  customNames: Record<string, string>,
+  homeHistory?: ReadonlyArray<DatedHomeBase>
 ): AggregatedPlace[] {
   interface MutablePlace {
     id: string;
@@ -647,7 +756,10 @@ export function aggregatePlaces(
       totalDurationMin: p.totalDurationMin,
       firstVisitDate: p.firstVisitDate,
       lastVisitDate: p.lastVisitDate,
-      distanceFromHomeKm: homeBase ? haversineKm(homeBase, p) : null,
+      distanceFromHomeKm: (() => {
+        const refHome = resolveHomeBaseForDate(p.lastVisitDate, homeBase, homeHistory);
+        return refHome ? haversineKm(refHome, p) : null;
+      })(),
       visits: p.visits,
     };
   });
@@ -667,12 +779,20 @@ export function detectAllTrips(
   customNames: Record<string, string>,
   workBases?: WorkBaseInfo[],
   excludedMuniCodes: string[] = [],
-  options?: { includeWorkVisits?: boolean }
+  options?: { includeWorkVisits?: boolean; homeHistory?: ReadonlyArray<DatedHomeBase> }
 ): DetectedTrip[] {
-  if (!homeBase || data.visits.length === 0) return [];
+  const homeHistory = options?.homeHistory;
+  const hasAnyHome = Boolean(homeBase || (homeHistory && homeHistory.length > 0));
+  if (!hasAnyHome || data.visits.length === 0) return [];
+
+  const hasDatedHistory = Boolean(homeHistory && homeHistory.length > 0);
+  const homeForDate = (localDate: string) =>
+    resolveHomeBaseForDate(localDate, homeBase, homeHistory);
 
   const includeWorkVisits = options?.includeWorkVisits === true;
-  const resolvedWorkBases = includeWorkVisits ? [] : (workBases ?? detectWorkBases(data, homeBase));
+  const resolvedWorkBases = includeWorkVisits
+    ? []
+    : (workBases ?? detectWorkBases(data, homeBase, homeHistory));
   const resolvedWorkSpots: LatLng[] = resolvedWorkBases.flatMap((wb) =>
     wb.spots && wb.spots.length > 0 ? wb.spots : [{ lat: wb.lat, lng: wb.lng }]
   );
@@ -696,9 +816,19 @@ export function detectAllTrips(
     distKm: number;
   }
 
+  const returnHomeRadiusKm = Math.min(15, thresholdKm * 0.35);
+
   const awayVisits: AwayVisit[] = [];
   for (const v of data.visits) {
-    if (v.semanticType === 'home') continue;
+    const visitHome = homeForDate(v.localDate);
+    if (!visitHome) continue;
+    // When manual dated home history is active, only treat a HOME-tagged visit as home if it is
+    // actually near that date's configured home (handles moving between residences cleanly).
+    if (v.semanticType === 'home') {
+      if (!hasDatedHistory || haversineKm(visitHome, v) < returnHomeRadiusKm) {
+        continue;
+      }
+    }
     if (!includeWorkVisits && v.semanticType === 'work') continue;
     if (v.durationMin < MIN_STAY_DURATION_MIN) continue;
 
@@ -727,7 +857,7 @@ export function detectAllTrips(
       if (excludedSet.has(area.code)) continue;
     }
 
-    const distKm = haversineKm(homeBase, v);
+    const distKm = haversineKm(visitHome, v);
     if (distKm >= thresholdKm) {
       awayVisits.push({ visit: v, distKm });
     }
@@ -735,9 +865,13 @@ export function detectAllTrips(
 
   if (awayVisits.length === 0) return [];
 
-  const homeVisits = data.visits.filter(
-    (v) => v.semanticType === 'home' || haversineKm(homeBase, v) < Math.min(15, thresholdKm * 0.35)
-  );
+  const homeVisits = data.visits.filter((v) => {
+    const visitHome = homeForDate(v.localDate);
+    if (!visitHome) return v.semanticType === 'home';
+    const nearVisitHome = haversineKm(visitHome, v) < returnHomeRadiusKm;
+    if (hasDatedHistory) return nearVisitHome;
+    return v.semanticType === 'home' || nearVisitHome;
+  });
 
   const hasReturnedHomeBetween = (t1: number, t2: number): boolean => {
     let lo = 0;
@@ -1715,7 +1849,8 @@ export function computeTimelineAnalytics(
   period: PeriodFilter,
   homeBase: HomeBaseInfo | null,
   allTrips: DetectedTrip[],
-  customNames: Record<string, string>
+  customNames: Record<string, string>,
+  homeHistory?: ReadonlyArray<DatedHomeBase>
 ): TimelineAnalytics {
   const visits = filterVisitsByPeriod(data.visits, period);
   const activities = filterActivitiesByPeriod(data.activities, period);
@@ -1760,7 +1895,7 @@ export function computeTimelineAnalytics(
     activeDateSet.add(v.localDate);
   }
 
-  const municipalities = aggregateMunicipalities(visits, homeBase);
+  const municipalities = aggregateMunicipalities(visits, homeBase, homeHistory);
   const prefectures = aggregatePrefectures(visits, municipalities);
   const visitedPrefectures = prefectures
     .filter((p) => p.isDomestic)
@@ -1797,7 +1932,7 @@ export function computeTimelineAnalytics(
     }
   }
 
-  const places = aggregatePlaces(visits, homeBase, customNames);
+  const places = aggregatePlaces(visits, homeBase, customNames, homeHistory);
 
   return {
     visits,

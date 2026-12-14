@@ -1275,7 +1275,7 @@ export function TrajectoryCinemaModal({
         </div>
 
         {/* Centered Semi-Transparent Play Button (manual start / resume / replay) */}
-        {!isPlaying && !isExporting && !exportedVideo && !selectedPin && (
+        {!isPlaying && !isFullscreen && !isExporting && !exportedVideo && !selectedPin && (
           <button
             id="cinema-center-play-btn"
             type="button"
